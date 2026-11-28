@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "covers.h"
 #include "config.h"
 #include "log.h"
@@ -34,6 +35,7 @@ static std::deque<Job> s_jobs;
 static std::deque<Decoded> s_done;
 static std::map<std::string, Entry> s_entries;
 static std::set<std::string> s_noAuto;      // quitadas por el usuario: no descargar solas
+static std::set<std::string> s_failed;           // descargas automáticas sin resultado (esta sesión)
 static bool s_quit = false;
 static std::string s_msg;
 static std::string s_dir;
@@ -87,11 +89,35 @@ static bool decode(const std::vector<unsigned char>& file, Decoded& out) {
     return true;
 }
 
+// "Crash Bandicoot (Europe) (No EDC) [b]" -> "Crash Bandicoot (Europe)": libretro-thumbnails solo usa el
+// nombre y la primera etiqueta (región); las de volcado (No EDC, Rev 1, [!]...) no aparecen en sus nombres
+static std::string firstTagOnly(const std::string& s) {
+    std::string out;
+    int depthSq = 0;
+    bool keptParen = false, inParen = false;
+    for (size_t i = 0; i < s.size(); i++) {
+        char c = s[i];
+        if (c == '[') { depthSq++; continue; }
+        if (c == ']') { if (depthSq) depthSq--; continue; }
+        if (depthSq) continue;
+        if (c == '(') {
+            if (keptParen) { size_t e = s.find(')', i); if (e == std::string::npos) break; i = e; continue; }
+            inParen = true;
+        }
+        out += c;
+        if (c == ')' && inParen) { inParen = false; keptParen = true; }
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    std::string r; bool sp = false;   // espacios dobles que quedan al quitar etiquetas
+    for (char c : out) { if (c == ' ' && sp) continue; sp = c == ' '; r += c; }
+    return r;
+}
+
 static bool download(const std::string& stem, Kind kind, bool verify, std::vector<unsigned char>& file) {
     static const char* kFolder[] = {"Named_Boxarts", "Named_Titles", "Named_Snaps"};
-    std::vector<std::string> names = {thumbName(stem)};
-    std::string nd = thumbName(stripDisc(stem));
-    if (nd != names[0]) names.push_back(nd);
+    std::vector<std::string> names;
+    for (const std::string& cand : {thumbName(stem), thumbName(stripDisc(stem)), thumbName(firstTagOnly(stripDisc(stem)))})
+        if (std::find(names.begin(), names.end(), cand) == names.end()) names.push_back(cand);
     for (auto& n : names) {
         std::string url = "https://raw.githubusercontent.com/libretro-thumbnails/Sony_-_PlayStation/master/" +
                           std::string(kFolder[(int)kind]) + "/" + net::urlEncode(n) + ".png";
@@ -124,7 +150,10 @@ static void worker() {
                 for (const char* e : {".jpg", ".jpeg", ".JPG"}) ::remove((s_dir + "/" + job.stem + e).c_str());
                 paths::writeFile(s_dir + "/" + job.stem + ".png", file.data(), file.size());
                 setMsg("Portada descargada: " + job.stem);
-            } else if (job.force) setMsg("No hay esa imagen para " + job.stem);
+            } else {
+                { std::lock_guard<std::mutex> l(s_mx); s_failed.insert(job.stem); }
+                if (job.force) setMsg("No hay esa imagen para " + job.stem);
+            }
         }
         std::lock_guard<std::mutex> l(s_mx);
         s_done.push_back(std::move(d));
@@ -186,7 +215,8 @@ uint64_t get(const std::string& stem, float* aspect, State* state) {
     if (e.state == State::Ready && e.gen != s_video->textureGeneration()) { e.tex = 0; e.state = State::None; }
     if (e.state == State::None) {
         e.state = State::Loading;
-        bool autoDl = Config::get().isOn("covers_auto") && !s_noAuto.count(stem);
+        // Una descarga automática que ya falló no se repite en esta sesión (sí con "Cambiar portada")
+        bool autoDl = Config::get().isOn("covers_auto") && !s_noAuto.count(stem) && !s_failed.count(stem);
         enqueue(stem, autoDl, Kind::Box, false);
     }
     if (aspect) *aspect = e.aspect;

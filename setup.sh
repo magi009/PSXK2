@@ -89,6 +89,18 @@ if "psxk2_write_file_async" not in s:
     open(p, "w").write(s)
 PY
 
+# libretro-common no reconoce "sdmc:/..." como ruta absoluta en Switch (solo lo hace en Wii U y Vita), así que
+# al abrir un .bin sin .cue el núcleo buscaba "sdmc:/.../roms/sdmc:/.../roms/juego.bin" y no cargaba.
+python3 - <<'PY'
+p = "third_party/beetle-psx/libretro-common/file/file_path.c"
+s = open(p).read()
+old = "#elif defined(__wiiu__) || defined(VITA)\n"
+if "defined(VITA) || defined(__SWITCH__)" not in s:
+    assert old in s, "no se encontró path_is_absolute para Wii U/Vita"
+    s = s.replace(old, "#elif defined(__wiiu__) || defined(VITA) || defined(__SWITCH__)\n", 1)
+    open(p, "w").write(s)
+PY
+
 # Cabeceras: GL/EGL de OunceVK (preferimos portlibs/switch2) y libounce.
 # Vulkan NO: el núcleo usa sus propias cabeceras Khronos (parallel-psx/khronos).
 EXTRA_INC="-I$PWD/compat -include $PWD/compat/vk_compat.h"
