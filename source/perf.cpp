@@ -1,0 +1,34 @@
+#include "perf.h"
+#include <switch.h>
+
+namespace perf {
+static Stats s_stats;
+static float s_peakAcc[StageCount] = {};
+static unsigned s_frames = 0;
+
+Stats& get() { return s_stats; }
+unsigned long long now() { return armGetSystemTick(); }
+
+void add(Stage st, unsigned long long t0, unsigned long long t1) {
+    float ms = armTicksToNs(t1 - t0) / 1e6f;
+    s_stats.last[st] += ms;                       // varias partes pueden sumar al mismo apartado
+}
+
+void endFrame() {
+    for (int i = 0; i < StageCount; i++) {
+        float v = s_stats.last[i];
+        s_stats.avg[i] = s_stats.avg[i] * 0.9f + v * 0.1f;
+        if (v > s_peakAcc[i]) s_peakAcc[i] = v;
+    }
+    s_stats.frameHist[s_stats.histPos] = s_stats.last[Frame];
+    s_stats.histPos = (s_stats.histPos + 1) % kHist;
+    if (++s_frames >= 60) {                      // una vez por segundo: picos y memoria
+        s_frames = 0;
+        for (int i = 0; i < StageCount; i++) { s_stats.peak[i] = s_peakAcc[i]; s_peakAcc[i] = 0; }
+        u64 v = 0;
+        if (R_SUCCEEDED(svcGetInfo(&v, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0))) s_stats.memUsed = v;
+        if (R_SUCCEEDED(svcGetInfo(&v, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0))) s_stats.memTotal = v;
+    }
+    for (int i = 0; i < StageCount; i++) s_stats.last[i] = 0;
+}
+}

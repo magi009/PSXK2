@@ -8,6 +8,7 @@
 #include "log.h"
 #include "menu.h"
 #include "paths.h"
+#include "perf.h"
 #include "video.h"
 #include <switch.h>
 #include <cstring>
@@ -58,6 +59,7 @@ int main(int argc, char** argv) {
     unsigned lastFpsSerial = 0, slowSeconds = 0; double lastGuardAction = -100;
 
     while (appletMainLoop() && !menu.quit) {
+        u64 tFrame = perf::now();
         input.update();
         if (input.quitRequested()) { LOGI("salida de emergencia (− + + 2 s)"); break; }
 
@@ -74,7 +76,7 @@ int main(int argc, char** argv) {
         AppletOperationMode mode = appletGetOperationMode();
         if (mode != lastMode || cfg.consumeFrontendDirty()) { lastMode = mode; video.applyOutputMode(); }
         video.updateRefresh(core.nominalFps());   // pantalla 120 Hz: aplica las tasas si cambian
-        video.beginFrame();
+        { u64 t = perf::now(); video.beginFrame(); perf::add(perf::Wait, t, perf::now()); }
 
         // El atajo del menú se procesa UNA vez por frame (antes se abría y cerraba en el mismo frame)
         if (input.hotkey() == Hotkey::Menu && core.loaded()) menu.open = !menu.open;
@@ -103,7 +105,14 @@ int main(int argc, char** argv) {
                 lastGuardAction = t; slowSeconds = 0;
                 int res = cfg.index("internal_res"), msaa = cfg.index("msaa");
                 bool vk = !strcmp(cfg.activeRenderer(), "hardware_vk");
-                if (!strcmp(guard, "auto") && ((vk && msaa > 0) || res > 0)) {
+                // Si la emulación sola ya se come el frame, el cuello es la CPU: bajar resolución no ayuda
+                float emu = perf::get().avg[perf::Emu];
+                bool cpuBound = emu > 13.5f;
+                if (cpuBound) {
+                    LOGI("[perf] %.1f fps limitado por CPU (emulación %.1f ms)", core.fps(), emu);
+                    menu.toast("Rendimiento bajo por CPU (" + std::to_string((int)emu) +
+                               " ms): baja el overclock de CPU/GTE o el PGXP");
+                } else if (!strcmp(guard, "auto") && ((vk && msaa > 0) || res > 0)) {
                     Scope prev = cfg.editScope;
                     cfg.editScope = Scope::Game;
                     if (vk && msaa > 0) {              // el MSAA es lo más caro: se baja primero
@@ -128,23 +137,30 @@ int main(int argc, char** argv) {
         bool fastFwd = input.fastForward() || menu.turbo;
         video.setLive(core.loaded() && !menu.open && !fastFwd);
         if (core.loaded() && !menu.open) {
-            core.runFrame(fastFwd);
+            { u64 t = perf::now(); core.runFrame(fastFwd); perf::add(perf::Emu, t, perf::now()); }
             if (shotPending) {               // se captura antes de dibujar el OSD
                 std::string p;
                 menu.toast(core.takeScreenshot(p) ? "Captura guardada" : "Error en captura");
                 shotPending = false;
             }
-            menu.drawOsd();
+            { u64 t = perf::now(); menu.drawOsd(); perf::add(perf::Ui, t, perf::now()); }
         } else {
+            u64 t = perf::now();
             if (core.loaded()) video.redrawLast(); else video.clearScreen();
             menu.draw();
+            perf::add(perf::Ui, t, perf::now());
         }
-        video.swap();
-        video.extraPresent();                     // 120 Hz: segunda imagen del frame (BFI / intermedia)
+        { u64 t = perf::now(); video.swap(); video.extraPresent(); perf::add(perf::Submit, t, perf::now()); }
+        perf::add(perf::Frame, tFrame, perf::now());
+        perf::endFrame();
         beatFrames++;
         if (armTicksToNs(armGetSystemTick() - beatTick) >= 5000000000ULL) {
-            LOGI("[main] vivo: %u ciclos en 5 s, juego %s (%.1f fps), menú %s", beatFrames,
-                 core.loaded() ? "sí" : "no", core.fps(), menu.open ? "abierto" : "cerrado");
+            const perf::Stats& ps = perf::get();
+            LOGI("[main] vivo: %u ciclos en 5 s, juego %s (%.1f fps), menú %s | ms: emu %.1f (pico %.1f) "
+                 "interfaz %.1f espera %.1f envío %.1f frame %.1f (pico %.1f) | RAM %llu/%llu MB", beatFrames,
+                 core.loaded() ? "sí" : "no", core.fps(), menu.open ? "abierto" : "cerrado",
+                 ps.avg[perf::Emu], ps.peak[perf::Emu], ps.avg[perf::Ui], ps.avg[perf::Wait], ps.avg[perf::Submit],
+                 ps.avg[perf::Frame], ps.peak[perf::Frame], ps.memUsed >> 20, ps.memTotal >> 20);
             beatTick = armGetSystemTick(); beatFrames = 0;
         }
     }

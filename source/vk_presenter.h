@@ -139,6 +139,8 @@ private:
 
     struct UserTex { VkImage img; VkDeviceMemory mem; VkImageView view; VkDescriptorSet set; uint64_t freeAt; };
     std::vector<UserTex> userTex_, userTexGrave_;
+    struct Staging { VkBuffer buf; VkDeviceMemory mem; uint64_t freeAt; };
+    std::vector<Staging> stagingGrave_;    // buffers de subida que libera collectHistory()
     unsigned gen_ = 1;
     void destroyUserTextures();
 

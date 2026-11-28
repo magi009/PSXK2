@@ -147,6 +147,8 @@ void VkPresenter::fillIface() {
 void VkPresenter::destroyDeviceObjects() {
     if (!dev_) return;
     vkDeviceWaitIdle(dev_);
+    for (auto& st : stagingGrave_) { vkDestroyBuffer(dev_, st.buf, nullptr); vkFreeMemory(dev_, st.mem, nullptr); }
+    stagingGrave_.clear();
     destroyUserTextures();
     destroyPost();
     imguiShutdown();
@@ -507,12 +509,18 @@ uint64_t VkPresenter::createTexture(const uint8_t* rgba, int w, int h) {
     vkBindBufferMemory(dev_, sb, sm, 0);
     void* map; vkMapMemory(dev_, sm, 0, size, 0, &map); memcpy(map, rgba, size); vkUnmapMemory(dev_, sm);
 
-    VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    cai.commandPool = pool_; cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cai.commandBufferCount = 1;
-    VkCommandBuffer cb; vkAllocateCommandBuffers(dev_, &cai, &cb);
-    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cb, &bi);
+    // Dentro de un frame (portadas, fondo) la copia se graba en el comando del frame: no hay que esperar
+    // a la GPU, que era un pequeño tirón por cada portada. Fuera de un frame se usa un envío aparte.
+    bool inline_ = inFrame_;
+    VkCommandBuffer cb = cmd_[frame_];
+    if (!inline_) {
+        VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        cai.commandPool = pool_; cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cai.commandBufferCount = 1;
+        vkAllocateCommandBuffers(dev_, &cai, &cb);
+        VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cb, &bi);
+    }
     VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = t.img; b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -526,16 +534,20 @@ uint64_t VkPresenter::createTexture(const uint8_t* rgba, int w, int h) {
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
-    vkEndCommandBuffer(cb);
-    VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    VkFence f; vkCreateFence(dev_, &fci, nullptr, &f);
-    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    si.commandBufferCount = 1; si.pCommandBuffers = &cb;
-    { std::lock_guard<std::mutex> lk(queueLock); vkQueueSubmit(queue_, 1, &si, f); }
-    vkWaitForFences(dev_, 1, &f, VK_TRUE, UINT64_MAX);
-    vkDestroyFence(dev_, f, nullptr);
-    vkFreeCommandBuffers(dev_, pool_, 1, &cb);
-    vkDestroyBuffer(dev_, sb, nullptr); vkFreeMemory(dev_, sm, nullptr);
+    if (inline_) {
+        stagingGrave_.push_back({sb, sm, frameCount_ + kFrames + 1});
+    } else {
+        vkEndCommandBuffer(cb);
+        VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VkFence f; vkCreateFence(dev_, &fci, nullptr, &f);
+        VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1; si.pCommandBuffers = &cb;
+        { std::lock_guard<std::mutex> lk(queueLock); vkQueueSubmit(queue_, 1, &si, f); }
+        vkWaitForFences(dev_, 1, &f, VK_TRUE, UINT64_MAX);
+        vkDestroyFence(dev_, f, nullptr);
+        vkFreeCommandBuffers(dev_, pool_, 1, &cb);
+        vkDestroyBuffer(dev_, sb, nullptr); vkFreeMemory(dev_, sm, nullptr);
+    }
 
     VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = t.img; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = VK_FORMAT_R8G8B8A8_UNORM;

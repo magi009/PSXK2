@@ -8,5 +8,7 @@ else ifeq ($(platform), switch2)
    CXX ?= aarch64-none-elf-g++
    AR  := aarch64-none-elf-ar
    FLAGS += -D__SWITCH__ -DSWITCH -DHAVE_LIBNX -D_GNU_SOURCE
+   # Optimizado para la CPU de Switch 2 (Cortex-A78C) y con las rutas NEON del GPU por software
+   FLAGS += -mcpu=cortex-a78c+crypto -DGPU_HAVE_NEON=1
    HAVE_CDROM = 0
    HAVE_LIGHTREC = 0

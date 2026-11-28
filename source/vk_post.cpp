@@ -135,6 +135,12 @@ bool VkPresenter::ensurePost() {
 }
 
 void VkPresenter::collectHistory() {
+    for (size_t i = 0; i < stagingGrave_.size();) {
+        if (frameCount_ >= stagingGrave_[i].freeAt) {
+            vkDestroyBuffer(dev_, stagingGrave_[i].buf, nullptr); vkFreeMemory(dev_, stagingGrave_[i].mem, nullptr);
+            stagingGrave_.erase(stagingGrave_.begin() + i);
+        } else i++;
+    }
     for (size_t i = 0; i < histGrave_.size();) {
         if (frameCount_ >= histGrave_[i].freeAt) {
             Hist& h = histGrave_[i];

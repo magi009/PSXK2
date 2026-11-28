@@ -86,7 +86,12 @@ Config::Config() {
         "siguiente entre cada frame (no es generación con vectores de movimiento: suaviza, pero puede dejar "
         "estelas y añade unos 8 ms de retardo). Requiere Vulkan y VSync activado. La emulación sigue a su "
         "velocidad original.", false},
-    {"show_fps", "Mostrar FPS", C_VIDEO, nullptr, OFFON, 0, "", false},
+    {"show_fps", "Monitor de rendimiento", C_VIDEO, nullptr,
+        {{"Desactivado", "disabled"}, {"Solo FPS", "enabled"}, {"Detallado", "detailed"}}, 0,
+        "Detallado: muestra cuánto tarda cada parte del frame (emulación, interfaz, espera de la GPU y "
+        "envío a la pantalla), una gráfica de los últimos 2 s y la memoria usada. Para ir a 60 fps cada "
+        "frame tiene que tardar menos de 16,7 ms. Si la emulación se acerca a eso, el cuello es la CPU; "
+        "si lo que sube es la espera, es la GPU (baja la resolución interna o el MSAA).", false},
 
     // ---------------------------------------------------------------- ANTIALIASING
     {"aa_post", "Antialiasing de pantalla", C_AA, nullptr,

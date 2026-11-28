@@ -46,6 +46,7 @@ private:
     void drawConfirm();
     void drawGameOptions();
     void drawBackground();              // fondo detrás de la interfaz (sin juego cargado)
+    void drawPerfPanel();               // monitor de rendimiento detallado
     bool loadBackgroundImage();
     uint64_t bgTex_ = 0;
     int bgW_ = 0, bgH_ = 0;

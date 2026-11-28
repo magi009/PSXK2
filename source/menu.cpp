@@ -8,6 +8,7 @@
 #include "paths.h"
 #include "video.h"
 #include "imgui.h"
+#include "perf.h"
 #include "stb_image.h"
 #include <switch.h>
 #include <algorithm>
@@ -828,7 +829,7 @@ void Menu::drawConfirm() {
 
 void Menu::drawInfo() {
     ImGui::PushFont(fontTitle_); ImGui::Text("Información"); ImGui::PopFont();
-    ImGui::TextColored(C_MUTED, "PSX-K2 0.8.2  ·  Beetle PSX HW (GPLv2)  ·  libounce + OunceVK (%s)  ·  salida %dx%d",
+    ImGui::TextColored(C_MUTED, "PSX-K2 0.9.0  ·  Beetle PSX HW (GPLv2)  ·  libounce + OunceVK (%s)  ·  salida %dx%d",
                        video_.isVulkan() ? "Vulkan" : "OpenGL", video_.screenW(), video_.screenH());
     ImGui::TextColored(C_MUTED, "Pantalla: %s", video_.refreshStatus());
     ImGui::Dummy(ImVec2(0, 6 * scale_));
@@ -1008,7 +1009,8 @@ void Menu::draw() {
 void Menu::drawOsd() {
     Config& c = Config::get();
     bool exclusive = !strcmp(c.value("screen_mode"), "exclusive");   // exclusiva: sin superposiciones
-    bool fps = (c.isOn("show_fps") || turbo) && !exclusive;
+    bool detailed = !strcmp(c.value("show_fps"), "detailed") && !exclusive;
+    bool fps = (c.isOn("show_fps") || turbo || detailed) && !exclusive;
     bool t = !exclusive && !toast_.empty() && armGetSystemTick() < toastUntil_;
     if (!fps && !t && !video_.isVulkan()) return;   // en Vulkan el juego se dibuja con este mismo pase
     ImGuiIO& io = ImGui::GetIO();
@@ -1034,8 +1036,67 @@ void Menu::drawOsd() {
         dl->AddRectFilled(p0, p1, col(ImVec4(0, 0, 0, 0.55f)), 30 * scale_);
         dl->AddText(ImVec2(p0.x + 16 * scale_, p0.y + 8 * scale_), col(fc), b);
     }
+    if (detailed) drawPerfPanel();
     if (t) drawToast(io.DisplaySize.y - 40 * scale_);
     ImGui::PopFont();
     ImGui::Render();
     video_.imguiRender(ImGui::GetDrawData());
+}
+
+// Panel del monitor de rendimiento (arriba a la izquierda, letra pequeña)
+void Menu::drawPerfPanel() {
+    const perf::Stats& ps = perf::get();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    ImFont* f = fontSmall_;
+    float fs = f->FontSize, lh = fs * 1.25f, pad = 14 * scale_;
+    float W = 330 * scale_, gh = 46 * scale_;
+    struct Row { const char* name; perf::Stage st; ImVec4 c; } rows[] = {
+        {"Emulación (CPU)", perf::Emu, ImVec4(0.30f, 0.51f, 1.00f, 1)},
+        {"Interfaz", perf::Ui, ImVec4(0.56f, 0.69f, 1.00f, 1)},
+        {"Espera VSync / GPU", perf::Wait, ImVec4(0.58f, 0.63f, 0.74f, 1)},
+        {"Envío a pantalla", perf::Submit, ImVec4(0.75f, 0.55f, 0.95f, 1)},
+    };
+    int n = 4;
+    float H = pad * 2 + lh * (n + 3) + gh + 8 * scale_;
+    ImVec2 p0(20 * scale_, 20 * scale_), p1(p0.x + W, p0.y + H);
+    dl->AddRectFilled(p0, p1, col(ImVec4(0.02f, 0.03f, 0.07f, 0.78f)), 14 * scale_);
+    float x = p0.x + pad, y = p0.y + pad, xr = p1.x - pad;
+    char b[96];
+    auto right = [&](const char* txt, float yy, ImU32 cc) {
+        float tw = f->CalcTextSizeA(fs, FLT_MAX, 0, txt).x;
+        dl->AddText(f, fs, ImVec2(xr - tw, yy), cc, txt);
+    };
+    // Total del frame contra el presupuesto de 16,7 ms
+    float fr = ps.avg[perf::Frame];
+    dl->AddText(f, fs, ImVec2(x, y), col(C_TEXT), "Frame");
+    snprintf(b, sizeof b, "%.1f ms  (pico %.1f)", fr, ps.peak[perf::Frame]);
+    right(b, y, col(ps.peak[perf::Frame] > 17.5f ? C_WARN : C_TEXT));
+    y += lh;
+    // Gráfica de los últimos 2 s: línea de 16,7 ms como referencia
+    ImVec2 g0(x, y + 2 * scale_), g1(xr, y + 2 * scale_ + gh);
+    dl->AddRectFilled(g0, g1, col(ImVec4(1, 1, 1, 0.04f)), 6 * scale_);
+    float maxMs = 33.4f, bw = (g1.x - g0.x) / perf::kHist;
+    float ref = g1.y - (16.7f / maxMs) * gh;
+    dl->AddLine(ImVec2(g0.x, ref), ImVec2(g1.x, ref), col(ImVec4(1, 1, 1, 0.18f)), 1.f);
+    for (int i = 0; i < perf::kHist; i++) {
+        float v = ps.frameHist[(ps.histPos + i) % perf::kHist];
+        float hgt = std::min(v / maxMs, 1.f) * gh;
+        ImVec4 c = v > 17.5f ? C_DANGER : C_ACCENT;
+        dl->AddRectFilled(ImVec2(g0.x + i * bw, g1.y - hgt), ImVec2(g0.x + (i + 1) * bw - 1, g1.y), col(c, 0.85f));
+    }
+    y += gh + 8 * scale_;
+    for (int i = 0; i < n; i++) {
+        dl->AddRectFilled(ImVec2(x, y + fs * 0.3f), ImVec2(x + fs * 0.5f, y + fs * 0.8f), col(rows[i].c), 2 * scale_);
+        dl->AddText(f, fs, ImVec2(x + fs * 0.8f, y), col(ImVec4(0.79f, 0.82f, 0.90f, 1)), rows[i].name);
+        snprintf(b, sizeof b, "%.1f ms", ps.avg[rows[i].st]);
+        right(b, y, col(C_TEXT));
+        y += lh;
+    }
+    dl->AddText(f, fs, ImVec2(x, y), col(ImVec4(0.79f, 0.82f, 0.90f, 1)), "Memoria");
+    if (ps.memTotal) snprintf(b, sizeof b, "%llu / %llu MB", ps.memUsed >> 20, ps.memTotal >> 20);
+    else snprintf(b, sizeof b, "\u2026");
+    right(b, y, col(C_TEXT));
+    y += lh;
+    snprintf(b, sizeof b, "%s  \u00B7  %ux%u", video_.isVulkan() ? "Vulkan" : "OpenGL", video_.screenW(), video_.screenH());
+    dl->AddText(f, fs, ImVec2(x, y), col(C_MUTED), b);
 }
