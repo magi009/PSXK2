@@ -15,6 +15,8 @@ void add(Stage st, unsigned long long t0, unsigned long long t1) {
 }
 
 void endFrame() {
+    // Un frame de más de 1 s es la consola en reposo o el menú HOME, no rendimiento: no cuenta
+    if (s_stats.last[Frame] > 1000.f) { for (int i = 0; i < StageCount; i++) s_stats.last[i] = 0; return; }
     for (int i = 0; i < StageCount; i++) {
         float v = s_stats.last[i];
         s_stats.avg[i] = s_stats.avg[i] * 0.9f + v * 0.1f;
