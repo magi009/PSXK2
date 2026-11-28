@@ -105,14 +105,11 @@ int main(int argc, char** argv) {
                 lastGuardAction = t; slowSeconds = 0;
                 int res = cfg.index("internal_res"), msaa = cfg.index("msaa");
                 bool vk = !strcmp(cfg.activeRenderer(), "hardware_vk");
-                // Si la emulación sola ya se come el frame, el cuello es la CPU: bajar resolución no ayuda
+                // Primero se baja lo que cuesta GPU (el núcleo espera a la GPU dentro de su frame, así que el
+                // tiempo de emulación también sube cuando la GPU va justa). Si ya no queda nada que bajar y la
+                // emulación se come el frame, el cuello es la CPU.
                 float emu = perf::get().avg[perf::Emu];
-                bool cpuBound = emu > 13.5f;
-                if (cpuBound) {
-                    LOGI("[perf] %.1f fps limitado por CPU (emulación %.1f ms)", core.fps(), emu);
-                    menu.toast("Rendimiento bajo por CPU (" + std::to_string((int)emu) +
-                               " ms): baja el overclock de CPU/GTE o el PGXP");
-                } else if (!strcmp(guard, "auto") && ((vk && msaa > 0) || res > 0)) {
+                if (!strcmp(guard, "auto") && ((vk && msaa > 0) || res > 0)) {
                     Scope prev = cfg.editScope;
                     cfg.editScope = Scope::Game;
                     if (vk && msaa > 0) {              // el MSAA es lo más caro: se baja primero
@@ -126,6 +123,10 @@ int main(int argc, char** argv) {
                         menu.toast("Rendimiento: resolución interna bajada a " + std::to_string(1 << (res - 1)) + "x");
                     }
                     cfg.editScope = prev;
+                } else if (emu > 13.5f) {
+                    LOGI("[perf] %.1f fps limitado por CPU (emulación %.1f ms)", core.fps(), emu);
+                    menu.toast("Rendimiento bajo por CPU (" + std::to_string((int)emu) +
+                               " ms): baja el overclock de CPU/GTE o el PGXP");
                 } else {
                     menu.toast("Rendimiento bajo (" + std::to_string((int)core.fps()) + " fps): baja la resolución o el MSAA");
                 }

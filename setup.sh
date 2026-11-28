@@ -49,6 +49,46 @@ open(p, "w").write(s)
 PY
 fi
 
+# Beetle escribe la caché de pipelines de Vulkan (4-5 MB) en la SD 3 s después de compilar shaders nuevos,
+# en el hilo de emulación: era un tirón de 100-330 ms en mitad del juego. Ahora la escritura la hace un hilo
+# de PSX-K2 (psxk2_write_file_async, en core_host.cpp) y la emulación sigue sin esperar.
+python3 - <<'PY'
+p = "third_party/beetle-psx/rhi/rhi_lib_vulkan.c"
+s = open(p).read()
+if "psxk2_write_file_async" not in s:
+    old = """      path = device_pipeline_cache_path(self, true);
+      if (path)
+      {
+         if (filestream_write_file_atomic(path, buf,"""
+    assert old in s, "no se encontró la escritura de la caché de pipelines"
+    new = """      path = device_pipeline_cache_path(self, true);
+      if (path)
+      {
+         /* PSX-K2: escritura en segundo plano; el hilo se queda con path y buf */
+         int psxk2_rc = psxk2_write_file_async(path, buf, (int64_t)(PIPELINE_CACHE_FILE_HEADER + got));
+         if (psxk2_rc > 0)
+         {
+            self->pipeline_cache_saved_crc  = crc;
+            self->pipeline_cache_saved_size = got;
+            return;
+         }
+         if (psxk2_rc == 0)
+         {  /* ya hay una escritura en curso: se reintenta en el próximo guardado */
+            self->pipeline_cache_dirty = 1;
+            free(path);
+            free(buf);
+            return;
+         }
+         if (filestream_write_file_atomic(path, buf,"""
+    s = s.replace(old, new, 1)
+    anchor = "   static void device_pipeline_cache_save(Device *self)\n"
+    assert anchor in s, "no se encontró device_pipeline_cache_save"
+    decl = ("   /* PSX-K2: 1 = escritura aceptada (el frontend libera path y buf), 0 = ocupado, -1 = hazlo tú */\n"
+            "   extern int psxk2_write_file_async(char *path, uint8_t *buf, int64_t len);\n")
+    s = s.replace(anchor, decl + anchor, 1)
+    open(p, "w").write(s)
+PY
+
 # Cabeceras: GL/EGL de OunceVK (preferimos portlibs/switch2) y libounce.
 # Vulkan NO: el núcleo usa sus propias cabeceras Khronos (parallel-psx/khronos).
 EXTRA_INC="-I$PWD/compat -include $PWD/compat/vk_compat.h"

@@ -17,6 +17,28 @@
 #include <cstring>
 #include <ctime>
 #include <map>
+#include <thread>
+
+// ------------------------------------------------------------------ escritura en segundo plano
+// Beetle (parche de setup.sh) entrega aquí la caché de pipelines de Vulkan para escribirla en la SD sin
+// parar la emulación. Una sola escritura a la vez; al cerrar el juego o la app se espera a que acabe.
+extern "C" bool filestream_write_file_atomic(const char* path, const void* data, int64_t size);
+static std::thread s_writer;
+
+static void waitWriter() { if (s_writer.joinable()) s_writer.join(); }
+
+extern "C" int psxk2_write_file_async(char* path, uint8_t* buf, int64_t len) {
+    waitWriter();   // casi nunca espera: los guardados llegan como mínimo cada 3 s
+    s_writer = std::thread([path, buf, len] {
+        u64 t0 = armGetSystemTick();
+        bool ok = filestream_write_file_atomic(path, buf, len);
+        LOGI("[core] caché de pipelines %s: %lld bytes en %.0f ms (en segundo plano)", ok ? "guardada" : "NO guardada",
+             (long long)len, armTicksToNs(armGetSystemTick() - t0) / 1e6);
+        free(path);
+        free(buf);
+    });
+    return 1;
+}
 
 // Tipos de mando del núcleo Beetle PSX (input.h del núcleo)
 #define PSX_DEV_DIGITAL   RETRO_DEVICE_JOYPAD                            // "PlayStation Controller"
@@ -224,7 +246,7 @@ void CoreHost::init() {
     LOGI("[host] núcleo %s %s", si.library_name, si.library_version);
 }
 
-void CoreHost::deinit() { unloadGame(); retro_deinit(); }
+void CoreHost::deinit() { unloadGame(); retro_deinit(); waitWriter(); }
 
 void CoreHost::applyControllers() {
     for (unsigned p = 0; p < 2; p++) {
@@ -311,6 +333,7 @@ void CoreHost::unloadGame() {
     video_.resetCoreImage();
     loaded_ = false;
     appletSetCpuBoostMode(ApmCpuBoostMode_Normal);
+    waitWriter();                           // la caché de pipelines queda escrita antes de seguir
 }
 
 void CoreHost::reset() {

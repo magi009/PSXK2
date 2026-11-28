@@ -25,9 +25,11 @@ void endFrame() {
     if (++s_frames >= 60) {                      // una vez por segundo: picos y memoria
         s_frames = 0;
         for (int i = 0; i < StageCount; i++) { s_stats.peak[i] = s_peakAcc[i]; s_peakAcc[i] = 0; }
-        u64 v = 0;
-        if (R_SUCCEEDED(svcGetInfo(&v, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0))) s_stats.memUsed = v;
-        if (R_SUCCEEDED(svcGetInfo(&v, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0))) s_stats.memTotal = v;
+        // El sistema da al proceso toda la memoria del juego de arranque (~9 GB) y libounce la reserva entera
+        // como montón: svcGetInfo diría "9116 de 9120 MB usados". Lo útil es lo que malloc tiene ocupado.
+        u64 total = heapGetTotalSize(), freeB = heapGetFreeSize();
+        s_stats.memTotal = total;
+        s_stats.memUsed = total > freeB ? total - freeB : 0;
     }
     for (int i = 0; i < StageCount; i++) s_stats.last[i] = 0;
 }
