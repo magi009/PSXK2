@@ -58,6 +58,7 @@ int main(int argc, char** argv) {
     // Protección de rendimiento
     unsigned lastFpsSerial = 0, slowSeconds = 0; double lastGuardAction = -100;
 
+    double paceAcc = 0.0;                         // ritmo de juegos PAL en pantalla de 60 Hz
     while (appletMainLoop() && !menu.quit) {
         u64 tFrame = perf::now();
         input.update();
@@ -99,7 +100,8 @@ int main(int argc, char** argv) {
         if (core.loaded() && !menu.open && !input.fastForward() && !menu.turbo && core.fpsSerial() != lastFpsSerial) {
             lastFpsSerial = core.fpsSerial();
             double t = core.secondsSinceLoad();
-            slowSeconds = (t > 15 && core.fps() < 57.f) ? slowSeconds + 1 : 0;
+            // Relativo a la velocidad del juego: un juego PAL va bien a 50 fps (antes se tomaba como lento)
+            slowSeconds = (t > 15 && core.fps() < core.nominalFps() * 0.95) ? slowSeconds + 1 : 0;
             const char* guard = cfg.value("perf_guard");
             if (slowSeconds >= 3 && strcmp(guard, "off") && t - lastGuardAction > 10) {
                 lastGuardAction = t; slowSeconds = 0;
@@ -137,7 +139,19 @@ int main(int argc, char** argv) {
 
         bool fastFwd = input.fastForward() || menu.turbo;
         video.setLive(core.loaded() && !menu.open && !fastFwd);
-        if (core.loaded() && !menu.open) {
+        // Juego PAL (50 fps) con la pantalla a 60 Hz: se emula 5 de cada 6 vueltas (si no, iba un 20 % rápido)
+        bool runNow = true;
+        if (core.loaded() && !menu.open && !fastFwd) {
+            double ratio = core.nominalFps() / video.loopHz();
+            if (ratio < 0.98) {
+                paceAcc += ratio;
+                if (paceAcc >= 1.0) paceAcc -= 1.0; else runNow = false;
+            } else paceAcc = 0.0;
+        }
+        if (core.loaded() && !menu.open && !runNow) {
+            video.redrawLast();
+            menu.drawOsd();
+        } else if (core.loaded() && !menu.open) {
             { u64 t = perf::now(); core.runFrame(fastFwd); perf::add(perf::Emu, t, perf::now()); }
             if (shotPending) {               // se captura antes de dibujar el OSD
                 std::string p;
@@ -158,10 +172,10 @@ int main(int argc, char** argv) {
         if (armTicksToNs(armGetSystemTick() - beatTick) >= 5000000000ULL) {
             const perf::Stats& ps = perf::get();
             LOGI("[main] vivo: %u ciclos en 5 s, juego %s (%.1f fps), menú %s | ms: emu %.1f (pico %.1f) "
-                 "interfaz %.1f espera %.1f envío %.1f frame %.1f (pico %.1f) | RAM %llu/%llu MB", beatFrames,
+                 "interfaz %.1f espera %.1f envío %.1f frame %.1f (pico %.1f) GPU PSX-K2 %.1f | RAM %llu/%llu MB", beatFrames,
                  core.loaded() ? "sí" : "no", core.fps(), menu.open ? "abierto" : "cerrado",
                  ps.avg[perf::Emu], ps.peak[perf::Emu], ps.avg[perf::Ui], ps.avg[perf::Wait], ps.avg[perf::Submit],
-                 ps.avg[perf::Frame], ps.peak[perf::Frame], ps.memUsed >> 20, ps.memTotal >> 20);
+                 ps.avg[perf::Frame], ps.peak[perf::Frame], video.gpuMs(), ps.memUsed >> 20, ps.memTotal >> 20);
             beatTick = armGetSystemTick(); beatFrames = 0;
         }
     }

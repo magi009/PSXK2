@@ -829,7 +829,7 @@ void Menu::drawConfirm() {
 
 void Menu::drawInfo() {
     ImGui::PushFont(fontTitle_); ImGui::Text("Información"); ImGui::PopFont();
-    ImGui::TextColored(C_MUTED, "PSX-K2 0.9.2  ·  Beetle PSX HW (GPLv2)  ·  libounce + OunceVK (%s)  ·  salida %dx%d",
+    ImGui::TextColored(C_MUTED, "PSX-K2 0.9.3  ·  Beetle PSX HW (GPLv2)  ·  libounce + OunceVK (%s)  ·  salida %dx%d",
                        video_.isVulkan() ? "Vulkan" : "OpenGL", video_.screenW(), video_.screenH());
     ImGui::TextColored(C_MUTED, "Pantalla: %s", video_.refreshStatus());
     ImGui::Dummy(ImVec2(0, 6 * scale_));
@@ -1057,7 +1057,7 @@ void Menu::drawPerfPanel() {
         {"Envío a pantalla", perf::Submit, ImVec4(0.75f, 0.55f, 0.95f, 1)},
     };
     int n = 4;
-    float H = pad * 2 + lh * (n + 3) + gh + 8 * scale_;
+    float H = pad * 2 + lh * (n + 4) + gh + 8 * scale_;
     ImVec2 p0(20 * scale_, 20 * scale_), p1(p0.x + W, p0.y + H);
     dl->AddRectFilled(p0, p1, col(ImVec4(0.02f, 0.03f, 0.07f, 0.78f)), 14 * scale_);
     float x = p0.x + pad, y = p0.y + pad, xr = p1.x - pad;
@@ -1092,6 +1092,10 @@ void Menu::drawPerfPanel() {
         right(b, y, col(C_TEXT));
         y += lh;
     }
+    dl->AddText(f, fs, ImVec2(x, y), col(ImVec4(0.79f, 0.82f, 0.90f, 1)), "GPU de PSX-K2 (filtros, interfaz)");
+    snprintf(b, sizeof b, "%.1f ms", video_.gpuMs());
+    right(b, y, col(C_TEXT));
+    y += lh;
     dl->AddText(f, fs, ImVec2(x, y), col(ImVec4(0.79f, 0.82f, 0.90f, 1)), "Memoria");
     if (ps.memTotal) snprintf(b, sizeof b, "%llu / %llu MB", ps.memUsed >> 20, ps.memTotal >> 20);
     else snprintf(b, sizeof b, "\u2026");

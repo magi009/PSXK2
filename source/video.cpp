@@ -400,6 +400,8 @@ void Video::setLive(bool live) {
 }
 
 unsigned Video::presentHz() const { return vk_ ? vk_->presentHz() : 60; }
+unsigned Video::loopHz() const { return vk_ ? vk_->loopHz() : 60; }
+float Video::gpuMs() const { return vk_ ? vk_->gpuMs() : 0.f; }
 
 const char* Video::refreshStatus() const {
     if (!vk_) return "60 Hz";

@@ -53,6 +53,8 @@ public:
     // Efecto de pantalla (0..4) y divisor de la resolución interna (para seguir las líneas originales)
     void setScreenFx(int effect, unsigned divisor) { fxEffect_ = effect; fxDiv_ = divisor ? divisor : 1; }   // 2 presentaciones por frame emulado
     int refreshMode() const { return refreshMode_; }
+    float gpuMs() const { return gpuMs_; }                  // GPU de nuestro comando del frame (no la del núcleo)
+    unsigned loopHz() const { return refreshMode_ == 0 ? 60 : appliedFps_; }   // vueltas del bucle por segundo
     unsigned presentHz() const { return doublePresent_ ? appliedFps_ * 2 : refreshMode_ == 1 ? appliedFps_ : 60; }
     void setInterp(bool live);                              // juego corriendo a velocidad normal, sin menú
     bool presentInterpLatest();                             // frame extra: el último frame real
@@ -140,7 +142,10 @@ private:
     struct UserTex { VkImage img; VkDeviceMemory mem; VkImageView view; VkDescriptorSet set; uint64_t freeAt; };
     std::vector<UserTex> userTex_, userTexGrave_;
     struct Staging { VkBuffer buf; VkDeviceMemory mem; uint64_t freeAt; };
-    std::vector<Staging> stagingGrave_;    // buffers de subida que libera collectHistory()
+    std::vector<Staging> stagingGrave_;
+    VkQueryPool tsPool_ = VK_NULL_HANDLE;
+    bool tsWritten_[4] = {};
+    float tsPeriod_ = 1.f, gpuMs_ = 0.f;    // buffers de subida que libera collectHistory()
     unsigned gen_ = 1;
     void destroyUserTextures();
 

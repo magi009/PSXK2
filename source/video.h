@@ -43,6 +43,8 @@ public:
     void extraPresent();
     const char* refreshStatus() const;   // texto para Información
     unsigned presentHz() const;          // imágenes por segundo que recibe la pantalla
+    unsigned loopHz() const;             // vueltas del bucle principal por segundo (ritmo de la pantalla)
+    float gpuMs() const;                 // GPU usada por PSX-K2 en cada frame (posprocesado + interfaz)
 
     bool isVulkan() const { return vk_ != nullptr; }
     retro_hw_render_interface_vulkan* vkInterface();

@@ -149,6 +149,8 @@ void VkPresenter::destroyDeviceObjects() {
     vkDeviceWaitIdle(dev_);
     for (auto& st : stagingGrave_) { vkDestroyBuffer(dev_, st.buf, nullptr); vkFreeMemory(dev_, st.mem, nullptr); }
     stagingGrave_.clear();
+    if (tsPool_) vkDestroyQueryPool(dev_, tsPool_, nullptr);
+    tsPool_ = VK_NULL_HANDLE;
     destroyUserTextures();
     destroyPost();
     imguiShutdown();
@@ -367,11 +369,31 @@ void VkPresenter::beginFrame() {
     VkResult r = vkAcquireNextImageKHR(dev_, swap_, UINT64_MAX, acquired_[frame_], VK_NULL_HANDLE, &imageIdx_);
     acquiredOk_ = (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR);
     if (!acquiredOk_) { static unsigned n = 0; if (n++ < 10) LOGI("[vk] vkAcquireNextImageKHR = %d", r); }
+    // Tiempo de GPU del comando que usó este índice (su fence ya se esperó: el resultado está listo)
+    if (!tsPool_) {
+        VkPhysicalDeviceProperties pp; vkGetPhysicalDeviceProperties(gpu_, &pp);
+        tsPeriod_ = pp.limits.timestampPeriod;
+        VkQueryPoolCreateInfo qi = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        qi.queryType = VK_QUERY_TYPE_TIMESTAMP; qi.queryCount = kFrames * 2;
+        if (pp.limits.timestampComputeAndGraphics && vkCreateQueryPool(dev_, &qi, nullptr, &tsPool_) != VK_SUCCESS)
+            tsPool_ = VK_NULL_HANDLE;
+        for (auto& w : tsWritten_) w = false;
+    }
+    if (tsPool_ && tsWritten_[frame_]) {
+        uint64_t ts[2];
+        if (vkGetQueryPoolResults(dev_, tsPool_, frame_ * 2, 2, sizeof ts, ts, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS
+            && ts[1] >= ts[0])
+            gpuMs_ = gpuMs_ * 0.9f + (float)((ts[1] - ts[0]) * tsPeriod_ / 1e6) * 0.1f;
+    }
     vkResetFences(dev_, 1, &fence_[frame_]);
     vkResetCommandBuffer(cmd_[frame_], 0);
     VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd_[frame_], &bi);
+    if (tsPool_) {
+        vkCmdResetQueryPool(cmd_[frame_], tsPool_, frame_ * 2, 2);
+        vkCmdWriteTimestamp(cmd_[frame_], VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, tsPool_, frame_ * 2);
+    }
     swapLayout_ = VK_IMAGE_LAYOUT_UNDEFINED;
     coreCmds_.clear(); coreWait_.clear(); coreSignal_ = VK_NULL_HANDLE;
     pendingGame_ = false; pendingPost_ = false; uiRendered_ = false;
@@ -663,6 +685,7 @@ void VkPresenter::endFrame() {
     if (acquiredOk_ && swapLayout_ != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
         transition(images_[imageIdx_], swapLayout_, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0,
                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+    if (tsPool_) { vkCmdWriteTimestamp(cmd_[frame_], VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsPool_, frame_ * 2 + 1); tsWritten_[frame_] = true; }
     vkEndCommandBuffer(cmd_[frame_]);
 
     std::vector<VkCommandBuffer> cmds = coreCmds_;      // primero los del núcleo
