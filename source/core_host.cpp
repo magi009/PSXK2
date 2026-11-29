@@ -284,6 +284,8 @@ bool CoreHost::loadGame(const std::string& path, std::string& error) {
              c.activeRenderer(), c.value("internal_res"), c.value("msaa"), c.value("pgxp_mode"), c.value("software_fb"),
              c.value("cpu_freq"), c.value("gte_oc"), c.value("cpu_boost"), c.value("upscale_shader"),
              c.value("screen_fx"), c.value("display_120"), c.value("gpu_thread"), c.coreValue("beetle_psx_hw_cpu_dynarec"));
+        if (strcmp(c.coreValue("beetle_psx_hw_cpu_dynarec"), "disabled") && strcmp(c.value("pgxp_mode"), "disabled"))
+            LOGI("[jit] AVISO: con PGXP activo el dynarec manda cada acceso a RAM por C (sombra de PGXP); la ganancia será pequeña");
     }
     video_.setAspect(s_av.geometry.aspect_ratio > 0 ? s_av.geometry.aspect_ratio : 4.f / 3.f);
     audio_.setInputRate(s_av.timing.sample_rate);
