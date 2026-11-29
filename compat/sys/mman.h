@@ -1,6 +1,6 @@
 /* sys/mman.h mínimo para Switch 2 (no hay mmap). Lightrec y GNU Lightning lo incluyen, pero en PSX-K2
  * nunca llegan a llamar a mmap: el código va al búfer JIT de kaiHEN (jit_set_code / jit_set_data).
- * Las funciones están en source/dlfcn_stub.c y siempre fallan. */
+ * Las funciones las da libretro-common (memmap.c) y siempre fallan. */
 #ifndef PSXK2_SYS_MMAN_H
 #define PSXK2_SYS_MMAN_H
 #include <stddef.h>
