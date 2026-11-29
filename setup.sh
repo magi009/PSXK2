@@ -602,6 +602,13 @@ patch("pgxp/pgxp_gte.c", [
      "PGXP_value* GTE_data_reg = GTE_data_reg_mem;\nvoid *psxk2_pgxp_gtereg = GTE_data_reg_mem;\n"),
 ], "psxk2_pgxp_gtereg")
 
+# Actividad del MDEC (vídeos FMV): la protección de rendimiento no actúa mientras hay vídeo
+patch("mednafen/psx/mdec.c", [
+    ("uint32_t MDEC_DMARead(uint32_t* offs)\n{\n   uint32_t V = 0;\n",
+     "unsigned long psxk2_mdec_words;\n"
+     "uint32_t MDEC_DMARead(uint32_t* offs)\n{\n   uint32_t V = 0;\n   psxk2_mdec_words++;\n"),
+], "psxk2_mdec_words")
+
 patch("mednafen/psx/cpu.h", [
     ("#define LIGHTREC_CODEBUFFER_SIZE 8*1024*1024",
      "/* PSX-K2: el tamaño lo decide el búfer JIT de kaiHEN (jit_bridge.cpp) */\n"

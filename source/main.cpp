@@ -10,6 +10,7 @@
 #include "paths.h"
 #include "perf.h"
 extern "C" bool psxk2JitInit();
+extern "C" unsigned long psxk2_mdec_words;   // parche en mdec.c: palabras decodificadas por el MDEC
 #include "video.h"
 #include <switch.h>
 #include <cstring>
@@ -68,6 +69,7 @@ int main(int argc, char** argv) {
     bool boostApplied = false;
     bool cpuBound = false, cpuWarned = false;
     double lastLoadT = 0;
+    double lastVideoT = -1;   // último segundo con vídeo (MDEC) en marcha
     double paceAcc = 0.0;                         // ritmo de juegos PAL en pantalla de 60 Hz
     while (appletMainLoop() && !menu.quit) {
         u64 tFrame = perf::now();
@@ -110,20 +112,39 @@ int main(int argc, char** argv) {
         if (core.loaded() && !menu.open && !input.fastForward() && !menu.turbo && core.fpsSerial() != lastFpsSerial) {
             lastFpsSerial = core.fpsSerial();
             double t = core.secondsSinceLoad();
+            // Vídeo (MDEC activo): mientras dura y unos segundos después, la protección no juzga nada.
+            // Los vídeos cargan la GPU de otra forma que el juego y una prueba medida ahí no dice nada.
+            {
+                static unsigned long lastMdec = 0;
+                unsigned long m = psxk2_mdec_words;
+                if (m - lastMdec > 2000) lastVideoT = t;
+                lastMdec = m;
+            }
+            bool inVideo = lastVideoT >= 0 && t - lastVideoT < 4;
             // Relativo a la velocidad del juego: un juego PAL va bien a 50 fps (antes se tomaba como lento)
-            slowSeconds = (t > 15 && core.fps() < core.nominalFps() * 0.95) ? slowSeconds + 1 : 0;
+            slowSeconds = (t > 15 && !inVideo && core.fps() < core.nominalFps() * 0.95) ? slowSeconds + 1 : 0;
             const char* guard = cfg.value("perf_guard");
-            if (t < lastLoadT) { cpuBound = cpuWarned = gpuTried = false; trial.active = false; lastGuardAction = 0; cpuStep = 0; }
+            if (t < lastLoadT) { cpuBound = cpuWarned = gpuTried = false; trial.active = false; lastGuardAction = 0; cpuStep = 0; lastVideoT = -1; }
             lastLoadT = t;
             // Cada cambio de la protección es una prueba: a los 8 s, si no ganó al menos 2 fps, se deshace
             // (nunca se pierde calidad a cambio de nada).
+            if (trial.active && lastVideoT >= trial.at - 4) {
+                Scope prev = cfg.editScope;
+                cfg.editScope = Scope::Game;
+                cfg.setIndex(trial.id, trial.oldIdx);
+                cfg.editScope = prev;
+                LOGI("[perf] %s: hubo vídeo durante la prueba, se deshace sin sacar conclusiones", trial.id);
+                trial.active = false;
+                lastGuardAction = t; slowSeconds = 0;
+            }
             if (trial.active && t - trial.at >= 8) {
                 float gain = core.fps() - trial.fpsBefore;
                 Scope prev = cfg.editScope;
                 cfg.editScope = Scope::Game;
                 if (gain < 2.f) {
                     cfg.setIndex(trial.id, trial.oldIdx);
-                    if (trial.gpu) cpuBound = true;
+                    // Solo se culpa a la CPU si la emulación de verdad va justa
+                    if (trial.gpu && perf::get().avg[perf::Emu] >= 800.f / (float)core.nominalFps()) cpuBound = true;
                     LOGI("[perf] %s no sirvió (%+.1f fps, emulación %.1f ms): se deshace", trial.id, gain,
                          perf::get().avg[perf::Emu]);
                 } else {
@@ -136,7 +157,7 @@ int main(int argc, char** argv) {
                 trial.active = false;
                 lastGuardAction = t; slowSeconds = 0;
             }
-            if (slowSeconds >= 3 && strcmp(guard, "off") && t - lastGuardAction > 10 && !trial.active) {
+            if (slowSeconds >= 3 && !inVideo && strcmp(guard, "off") && t - lastGuardAction > 10 && !trial.active) {
                 lastGuardAction = t; slowSeconds = 0;
                 int res = cfg.index("internal_res"), msaa = cfg.index("msaa");
                 bool vk = !strcmp(cfg.activeRenderer(), "hardware_vk");
@@ -178,7 +199,10 @@ int main(int argc, char** argv) {
                 if (!acted && !cpuWarned && cpuBound) {
                     LOGI("[perf] %.1f fps limitado por CPU (emulación %.1f ms de %.1f), sin más ajustes que probar",
                          core.fps(), emu, budget);
-                    menu.toast("Este juego pide más CPU de la que hay en esta zona (" + std::to_string((int)emu) + " ms): prueba CPU y rendimiento > Dynarec (JIT)");
+                    if (!strcmp(cfg.coreValue("beetle_psx_hw_cpu_dynarec"), "disabled"))
+                        menu.toast("Este juego pide más CPU de la que hay en esta zona (" + std::to_string((int)emu) + " ms): prueba CPU y rendimiento > Dynarec (JIT)");
+                    else
+                        menu.toast("Este juego pide más CPU de la que hay en esta zona (" + std::to_string((int)emu) + " ms)");
                     cpuWarned = true;
                 }
             }

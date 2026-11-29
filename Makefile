@@ -23,7 +23,7 @@ INCLUDES    := source third_party/imgui third_party/imgui_backend third_party/st
                third_party/beetle-psx/libretro-common/include
 APP_TITLE   := PSX-K2
 APP_AUTHOR  := PSX-K2 Team
-APP_VERSION	:=	0.12.0
+APP_VERSION	:=	0.12.1
 ICON        := icon.jpg
 
 # CPU de Switch 2 (Cortex-A78C): antes se compilaba para el Cortex-A57 de Switch 1
