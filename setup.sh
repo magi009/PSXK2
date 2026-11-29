@@ -144,6 +144,9 @@ patch("deps/lightrec/lightrec.c", [
 
 # Beetle: sin mmap no hay búfer de código; se usa el de kaiHEN
 patch("libretro.c", [
+    ("#if defined(HAVE_ASHMEM)\nint memfd;\n#endif", "#if defined(HAVE_ASHMEM) || defined(__SWITCH__)\nint memfd = -1;\n#endif"),
+    ("int lightrec_init_mmap(void)\n{\n\tint ret = 0;",
+     "int lightrec_init_mmap(void)\n{\n\tint ret = 0;\n#ifdef __SWITCH__\n\treturn 0;   /* PSX-K2: no hay mmap */\n#endif"),
     ("uint8_t     *lightrec_codebuffer = NULL;",
      "uint8_t     *lightrec_codebuffer = NULL;\nextern uint8_t *psxk2_jit_codebuffer(void);"),
     ("   if(psx_mmap > 0)\n   {\n      MainRAM = MultiAccessSizeMem_Attach(psx_mem, RAM_SIZE);",
