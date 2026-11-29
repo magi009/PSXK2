@@ -12,25 +12,32 @@
 #include <cstdint>
 #include "log.h"
 
-static constexpr size_t kCodeSize = 8 * 1024 * 1024;   // = LIGHTREC_CODEBUFFER_SIZE (mednafen/psx/cpu.h)
+// Tamaños que se prueban para el búfer de código (Lightrec usa el que salga: LIGHTREC_CODEBUFFER_SIZE)
+static constexpr size_t kCodeSizes[] = {32u << 20, 16u << 20, 8u << 20};
+static size_t kCodeSize = 0;
 static Jit s_jit;
 static bool s_ok = false;
 static unsigned s_published = 0, s_failed = 0;
 
 extern "C" {
 long psxk2_jit_delta = 0;   // RX - staging
+unsigned int psxk2_jit_codesize = 0;
 
 bool psxk2JitInit() {
     if (s_ok) return true;
-    Result rc = jitCreate(&s_jit, kCodeSize);
-    if (R_FAILED(rc)) { LOGI("[jit] jitCreate = 0x%x: dynarec no disponible", rc); return false; }
-    rc = jitTransitionToExecutable(&s_jit);   // primera publicación: deja la zona RX mapeada y en limpio
-    if (R_FAILED(rc)) {
-        LOGI("[jit] publicación inicial = 0x%x: dynarec no disponible", rc);
-        jitClose(&s_jit);
-        return false;
+    Result rc = 0;
+    for (size_t sz : kCodeSizes) {
+        rc = jitCreate(&s_jit, sz);
+        if (R_SUCCEEDED(rc)) {
+            rc = jitTransitionToExecutable(&s_jit);   // primera publicación: deja la zona RX mapeada y en limpio
+            if (R_SUCCEEDED(rc)) { kCodeSize = sz; break; }
+            jitClose(&s_jit);
+        }
+        LOGI("[jit] búfer de %zu MB no disponible (0x%x)", sz >> 20, rc);
     }
+    if (R_FAILED(rc)) { LOGI("[jit] dynarec no disponible"); return false; }
     psxk2_jit_delta = (long)((uintptr_t)jitGetRxAddr(&s_jit) - (uintptr_t)jitGetRwAddr(&s_jit));
+    psxk2_jit_codesize = (unsigned int)kCodeSize;
     s_ok = true;
     LOGI("[jit] búfer de %zu MB: RX %p, staging %p", kCodeSize >> 20, jitGetRxAddr(&s_jit), jitGetRwAddr(&s_jit));
     return true;

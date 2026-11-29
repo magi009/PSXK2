@@ -174,13 +174,20 @@ def patch(path, pairs, marker):
 
 SOFT = r"""
 /* PSX-K2: acceso directo con espejos por software para hosts sin espejos de RAM.
- * Con PGXP activo (psxk2_pgxp_inline) LW/SW también copian la sombra de precisión de PGXP
- * en línea, igual que PGXP_CPU_LW / PGXP_CPU_SW, sin pasar por C. */
+ * Con PGXP activo (psxk2_pgxp_inline) cada acceso copia además la sombra de precisión de PGXP
+ * en línea, con la misma semántica que pgxp_cpu.c / pgxp_mem.c / pgxp_gte.c, sin pasar por C. */
 extern int psxk2_pgxp_inline;
-extern void *psxk2_pgxp_user, *psxk2_pgxp_scratch, *psxk2_pgxp_bits, *psxk2_pgxp_cpureg;
+extern void *psxk2_pgxp_user, *psxk2_pgxp_scratch, *psxk2_pgxp_bits, *psxk2_pgxp_cpureg, *psxk2_pgxp_gtereg;
 #define PSXK2_PGXP_SZ     28	/* sizeof(PGXP_value) */
-#define PSXK2_PGXP_FLAGS  12
-#define PSXK2_PGXP_VALUE  20
+#define PGXP_X  0
+#define PGXP_Y  4
+#define PGXP_Z  8
+#define PGXP_FLAGS 12		/* compFlags[0..3] = 12..15 */
+#define PGXP_COUNT 16
+#define PGXP_VALUE 20
+#define PGXP_GFLAGS 24
+#define PGXP_LFLAGS 26
+#define PGXP_HFLAGS 27
 #define PSXK2_PGXP_SCRIDX (0x200000 / 4)	/* ScratchOffset */
 
 static void psxk2_pgxp_copy(jit_state_t *_jit, u8 dst, u8 src, u8 t)
@@ -191,19 +198,53 @@ static void psxk2_pgxp_copy(jit_state_t *_jit, u8 dst, u8 src, u8 t)
 	jit_ldxi_i(t, src, 24); jit_stxi_i(24, dst, t);
 }
 
-/* flags &= (shadow->value == val) ? ~0 : INV_VALID_ALL; comparación de 32 bits */
-static void psxk2_pgxp_validate(jit_state_t *_jit, u8 shadow, u8 val, u8 t1, u8 t2)
+static void psxk2_pgxp_zero(jit_state_t *_jit, u8 dst, u8 t)
+{
+	jit_movi(t, 0);
+	jit_stxi_l(0, dst, t);
+	jit_stxi_l(8, dst, t);
+	jit_stxi_l(16, dst, t);
+	jit_stxi_i(24, dst, t);
+}
+
+/* Validate(): flags &= (v->value == val) ? ~0 : INV_VALID_ALL; comparación de 32 bits */
+static void psxk2_pgxp_validate(jit_state_t *_jit, u8 v, u8 val, u8 t1, u8 t2)
 {
 	jit_node_t *same;
 
-	jit_ldxi_ui(t2, shadow, PSXK2_PGXP_VALUE);
+	jit_ldxi_ui(t2, v, PGXP_VALUE);
 	jit_xorr(t2, t2, val);
 	jit_lshi(t2, t2, 32);
 	same = jit_beqi(t2, 0);
-	jit_ldxi_ui(t1, shadow, PSXK2_PGXP_FLAGS);
+	jit_ldxi_ui(t1, v, PGXP_FLAGS);
 	jit_andi(t1, t1, 0xfefefefe);
-	jit_stxi_i(PSXK2_PGXP_FLAGS, shadow, t1);
+	jit_stxi_i(PGXP_FLAGS, v, t1);
 	jit_patch(same);
+}
+
+/* t <- bit "escrita alguna vez" del índice idx (idx se destruye) */
+static void psxk2_pgxp_bit(jit_state_t *_jit, u8 t, u8 idx)
+{
+	jit_rshi_u(t, idx, 5);
+	jit_lshi(t, t, 2);
+	jit_addi(t, t, (intptr_t)psxk2_pgxp_bits);
+	jit_ldr_ui(t, t);
+	jit_andi(idx, idx, 31);
+	jit_rshr_u(t, t, idx);
+}
+
+/* MemBitSet(idx) (idx se destruye) */
+static void psxk2_pgxp_bitset(jit_state_t *_jit, u8 idx, u8 t1, u8 t2)
+{
+	jit_rshi_u(t1, idx, 5);
+	jit_lshi(t1, t1, 2);
+	jit_addi(t1, t1, (intptr_t)psxk2_pgxp_bits);
+	jit_andi(idx, idx, 31);
+	jit_movi(t2, 1);
+	jit_lshr(t2, t2, idx);
+	jit_ldr_ui(idx, t1);
+	jit_orr(idx, idx, t2);
+	jit_str_i(t1, idx);
 }
 
 static bool psxk2_rec_soft_direct(struct lightrec_cstate *cstate,
@@ -217,20 +258,21 @@ static bool psxk2_rec_soft_direct(struct lightrec_cstate *cstate,
 	union code c = op->c;
 	jit_state_t *_jit = block->_jit;
 	struct native_register *regs_backup;
-	jit_node_t *to_ram, *to_scr, *to_go, *not_written, *done;
+	jit_node_t *to_ram, *to_scr, *to_go, *n1, *n2, *n3;
 	bool load_delay = is_load && op_flag_load_delay(op->flags) && !cstate->no_load_delay;
 	bool pgxp = psxk2_pgxp_inline != 0;
-	u8 rs, rt, tmp, tmp2, tmp3, tmp4 = 0, out_reg = 0, flags = REG_EXT;
+	u8 rs, rt, tmp, tmp2, tmp3, tmp4 = 0, tmp5 = 0, out_reg = 0, flags = REG_EXT;
 	intptr_t creg;
 
 	switch (c.i.op) {
-	case OP_LW: case OP_SW:
+	case OP_LB: case OP_LBU: case OP_LH: case OP_LHU: case OP_LW:
+	case OP_SB: case OP_SH: case OP_SW: case OP_SWC2:
 		break;
-	case OP_LB: case OP_LBU: case OP_LH: case OP_LHU: case OP_LWC2:
-	case OP_SB: case OP_SH: case OP_SWC2:
-		if (!pgxp)	/* con PGXP estos siguen por la ruta en C */
-			break;
-		fallthrough;
+	case OP_LWC2:
+		/* PGXP: SXY2 (15) mueve la FIFO y 31 no se toca: esos siguen por C */
+		if (pgxp && (c.i.rt == 15 || c.i.rt == 31))
+			return false;
+		break;
 	default:
 		return false;
 	}
@@ -245,7 +287,9 @@ static bool psxk2_rec_soft_direct(struct lightrec_cstate *cstate,
 		else
 			return false;
 	}
-	creg = (intptr_t)psxk2_pgxp_cpureg + (intptr_t)c.i.rt * PSXK2_PGXP_SZ;
+	creg = (intptr_t)((c.i.op == OP_LWC2 || c.i.op == OP_SWC2) ? psxk2_pgxp_gtereg
+								  : psxk2_pgxp_cpureg)
+	       + (intptr_t)c.i.rt * PSXK2_PGXP_SZ;
 
 	_jit_note(block->_jit, __FILE__, __LINE__);
 
@@ -256,8 +300,10 @@ static bool psxk2_rec_soft_direct(struct lightrec_cstate *cstate,
 	tmp  = lightrec_alloc_reg_temp(reg_cache, _jit);
 	tmp2 = lightrec_alloc_reg_temp(reg_cache, _jit);
 	tmp3 = lightrec_alloc_reg_temp(reg_cache, _jit);
-	if (pgxp && !is_load)
+	if (pgxp) {
 		tmp4 = lightrec_alloc_reg_temp(reg_cache, _jit);
+		tmp5 = lightrec_alloc_reg_temp(reg_cache, _jit);
+	}
 	if (c.i.imm)
 		jit_addi(tmp, rs, (s16)c.i.imm);
 	else
@@ -312,64 +358,173 @@ static bool psxk2_rec_soft_direct(struct lightrec_cstate *cstate,
 	jit_addi(tmp, tmp, state->offset_ram);
 
 	jit_patch(to_go);
-	/* tmp = host, tmp2 = índice PGXP empaquetado, tmp3 = sombra PGXP en memoria */
+	/* tmp = host, tmp2 = índice PGXP empaquetado, tmp3 = sombra PGXP en memoria (E) */
 
 	if (is_load) {
 		if (is_unsigned)
 			flags |= REG_ZEXT;
 		rt = lightrec_alloc_reg_out(reg_cache, _jit, out_reg, flags);
 		jit_new_node_www(code, rt, tmp, 0);
-
-		if (pgxp) {
-			/* ValidateAndCopyMem(&CPU_reg[rt], addr, valor) */
-			jit_rshi_u(tmp, tmp2, 5);
-			jit_lshi(tmp, tmp, 2);
-			jit_addi(tmp, tmp, (intptr_t)psxk2_pgxp_bits);
-			jit_ldr_ui(tmp, tmp);
-			jit_andi(tmp2, tmp2, 31);
-			jit_rshr_u(tmp, tmp, tmp2);
-			not_written = jit_bmci(tmp, 1);
-			psxk2_pgxp_validate(_jit, tmp3, rt, tmp, tmp2);
-			jit_movi(tmp2, creg);
-			psxk2_pgxp_copy(_jit, tmp2, tmp3, tmp);
-			done = jit_b();
-			jit_patch(not_written);			/* nunca escrita: sombra = 0 */
-			jit_movi(tmp2, creg);
-			jit_movi(tmp, 0);
-			jit_stxi_l(0, tmp2, tmp);
-			jit_stxi_l(8, tmp2, tmp);
-			jit_stxi_l(16, tmp2, tmp);
-			jit_stxi_i(24, tmp2, tmp);
-			jit_patch(done);
-		}
 	} else {
 		rt = lightrec_alloc_reg_in(reg_cache, _jit,
 					   c.i.op == OP_SWC2 ? REG_TEMP : c.i.rt, 0);
 		jit_new_node_www(code, 0, tmp, rt);
-
-		if (pgxp) {
-			/* MemBitSet(índice) */
-			jit_rshi_u(tmp, tmp2, 5);
-			jit_lshi(tmp, tmp, 2);
-			jit_addi(tmp, tmp, (intptr_t)psxk2_pgxp_bits);
-			jit_andi(tmp2, tmp2, 31);
-			jit_movi(tmp4, 1);
-			jit_lshr(tmp4, tmp4, tmp2);
-			jit_ldr_ui(tmp2, tmp);
-			jit_orr(tmp2, tmp2, tmp4);
-			jit_str_i(tmp, tmp2);
-			/* Validate(&CPU_reg[rt], valor); WriteMem: sombra en memoria = CPU_reg[rt] */
-			jit_movi(tmp, creg);
-			psxk2_pgxp_validate(_jit, tmp, rt, tmp2, tmp4);
-			psxk2_pgxp_copy(_jit, tmp3, tmp, tmp2);
-		}
 	}
+
+	if (pgxp) switch (c.i.op) {
+	case OP_LW:
+	case OP_LWC2:
+		/* ValidateAndCopyMem(&CPU_reg[rt] o &GTE_data_reg[rt], addr, valor) */
+		psxk2_pgxp_bit(_jit, tmp, tmp2);
+		n1 = jit_bmci(tmp, 1);
+		psxk2_pgxp_validate(_jit, tmp3, rt, tmp, tmp2);
+		jit_movi(tmp2, creg);
+		psxk2_pgxp_copy(_jit, tmp2, tmp3, tmp);
+		n2 = jit_b();
+		jit_patch(n1);				/* nunca escrita: sombra = 0 */
+		jit_movi(tmp2, creg);
+		psxk2_pgxp_zero(_jit, tmp2, tmp);
+		jit_patch(n2);
+		break;
+
+	case OP_LB:
+	case OP_LBU:
+		/* InvalidLoad: CPU_reg[rt] = Mem; flags = 0 */
+		jit_movi(tmp2, creg);
+		psxk2_pgxp_copy(_jit, tmp2, tmp3, tmp);
+		jit_movi(tmp, 0);
+		jit_stxi_i(PGXP_FLAGS, tmp2, tmp);
+		break;
+
+	case OP_LH:
+	case OP_LHU:
+		/* ValidateAndCopyMem16 */
+		jit_andi(tmp4, tmp, 2);			/* mitad alta (addr % 4 == 2) */
+		psxk2_pgxp_bit(_jit, tmp, tmp2);
+		n1 = jit_bmci(tmp, 1);
+		/* MaskValidate(E, val en su mitad, 0xffff en su mitad, VALID_0/VALID_1) */
+		jit_lshi(tmp4, tmp4, 3);		/* desplazamiento 0 o 16 */
+		jit_ldxi_ui(tmp, tmp3, PGXP_VALUE);
+		jit_rshr_u(tmp, tmp, tmp4);
+		jit_xorr(tmp, tmp, rt);
+		jit_andi(tmp, tmp, 0xffff);
+		n2 = jit_beqi(tmp, 0);
+		jit_rshi_u(tmp2, tmp4, 1);
+		jit_movi(tmp, 1);
+		jit_lshr(tmp, tmp, tmp2);		/* VALID_0 = 0x1, VALID_1 = 0x100 */
+		jit_comr(tmp, tmp);
+		jit_ldxi_ui(tmp2, tmp3, PGXP_FLAGS);
+		jit_andr(tmp2, tmp2, tmp);
+		jit_stxi_i(PGXP_FLAGS, tmp3, tmp2);
+		jit_patch(n2);
+		jit_movi(tmp2, creg);
+		psxk2_pgxp_copy(_jit, tmp2, tmp3, tmp);
+		n2 = jit_beqi(tmp4, 0);
+		jit_ldxi_i(tmp, tmp2, PGXP_Y);    jit_stxi_i(PGXP_X, tmp2, tmp);
+		jit_ldxi_uc(tmp, tmp2, PGXP_HFLAGS); jit_stxi_c(PGXP_LFLAGS, tmp2, tmp);
+		jit_ldxi_uc(tmp, tmp2, PGXP_FLAGS + 1); jit_stxi_c(PGXP_FLAGS, tmp2, tmp);
+		jit_patch(n2);
+		/* y = (x < 0) ? -1.f * sign : 0.f  (comparación en coma flotante hecha con enteros) */
+		jit_ldxi_ui(tmp, tmp2, PGXP_X);
+		jit_subi(tmp, tmp, 0x80000001);
+		jit_andi(tmp, tmp, 0xffffffff);
+		jit_movi(tmp4, 0);
+		n2 = jit_bgti_u(tmp, 0x7f7fffff);
+		jit_movi(tmp4, c.i.op == OP_LH ? 0xbf800000 : 0x80000000);
+		jit_patch(n2);
+		jit_stxi_i(PGXP_Y, tmp2, tmp4);
+		jit_movi(tmp, 0);
+		jit_stxi_c(PGXP_HFLAGS, tmp2, tmp);
+		jit_stxi_i(PGXP_VALUE, tmp2, rt);
+		jit_movi(tmp, 1);
+		jit_stxi_c(PGXP_FLAGS + 1, tmp2, tmp);	/* compFlags[1] = VALID */
+		n2 = jit_b();
+		jit_patch(n1);				/* nunca escrita */
+		jit_movi(tmp2, creg);
+		psxk2_pgxp_zero(_jit, tmp2, tmp);
+		jit_movi(tmp, 0x100);
+		jit_stxi_i(PGXP_FLAGS, tmp2, tmp);
+		jit_stxi_i(PGXP_VALUE, tmp2, rt);
+		jit_patch(n2);
+		break;
+
+	case OP_SW:
+	case OP_SWC2:
+		/* Validate(&R, valor); WriteMem(&R, addr) */
+		psxk2_pgxp_bitset(_jit, tmp2, tmp, tmp4);
+		jit_movi(tmp, creg);
+		psxk2_pgxp_validate(_jit, tmp, rt, tmp2, tmp4);
+		psxk2_pgxp_copy(_jit, tmp3, tmp, tmp2);
+		break;
+
+	case OP_SB:
+		/* InvalidStore: MemBitSet; E.flags = 0; E.count = rt * 1000 + 208 */
+		psxk2_pgxp_bitset(_jit, tmp2, tmp, tmp4);
+		jit_movi(tmp, 0);
+		jit_stxi_i(PGXP_FLAGS, tmp3, tmp);
+		jit_movi(tmp, c.i.rt * 1000 + 208);
+		jit_stxi_i(PGXP_COUNT, tmp3, tmp);
+		break;
+
+	case OP_SH:
+		/* MaskValidate(&R, valor, 0xffff, VALID_0); WriteMem16(&R, addr) */
+		jit_andi(tmp5, tmp, 2);			/* mitad alta */
+		psxk2_pgxp_bitset(_jit, tmp2, tmp, tmp4);
+		jit_movi(tmp, creg);			/* R */
+		jit_ldxi_ui(tmp2, tmp, PGXP_VALUE);
+		jit_xorr(tmp2, tmp2, rt);
+		jit_andi(tmp2, tmp2, 0xffff);
+		n1 = jit_beqi(tmp2, 0);
+		jit_ldxi_ui(tmp2, tmp, PGXP_FLAGS);
+		jit_andi(tmp2, tmp2, 0xfffffffe);
+		jit_stxi_i(PGXP_FLAGS, tmp, tmp2);
+		jit_patch(n1);
+		jit_ldxi_ui(tmp2, tmp3, PGXP_VALUE);	/* valor de 32 bits de la sombra */
+		n1 = jit_beqi(tmp5, 0);
+		jit_ldxi_i(tmp4, tmp, PGXP_X);           jit_stxi_i(PGXP_Y, tmp3, tmp4);
+		jit_ldxi_uc(tmp4, tmp, PGXP_LFLAGS);     jit_stxi_c(PGXP_HFLAGS, tmp3, tmp4);
+		jit_ldxi_uc(tmp4, tmp, PGXP_FLAGS);      jit_stxi_c(PGXP_FLAGS + 1, tmp3, tmp4);
+		jit_andi(tmp2, tmp2, 0xffff);
+		jit_ldxi_ui(tmp4, tmp, PGXP_VALUE);
+		jit_lshi(tmp4, tmp4, 16);
+		jit_orr(tmp2, tmp2, tmp4);
+		n2 = jit_b();
+		jit_patch(n1);
+		jit_ldxi_i(tmp4, tmp, PGXP_X);           jit_stxi_i(PGXP_X, tmp3, tmp4);
+		jit_ldxi_uc(tmp4, tmp, PGXP_LFLAGS);     jit_stxi_c(PGXP_LFLAGS, tmp3, tmp4);
+		jit_ldxi_uc(tmp4, tmp, PGXP_FLAGS);      jit_stxi_c(PGXP_FLAGS, tmp3, tmp4);
+		jit_andi(tmp2, tmp2, 0xffff0000);
+		jit_ldxi_ui(tmp4, tmp, PGXP_VALUE);
+		jit_andi(tmp4, tmp4, 0xffff);
+		jit_orr(tmp2, tmp2, tmp4);
+		jit_patch(n2);
+		jit_stxi_i(PGXP_VALUE, tmp3, tmp2);
+		/* z si es válida */
+		jit_ldxi_uc(tmp2, tmp, PGXP_FLAGS + 2);
+		n1 = jit_bnei(tmp2, 1);
+		jit_ldxi_i(tmp4, tmp, PGXP_Z);
+		jit_stxi_i(PGXP_Z, tmp3, tmp4);
+		jit_stxi_c(PGXP_FLAGS + 2, tmp3, tmp2);
+		jit_patch(n1);
+		/* gFlags |= R.gFlags */
+		jit_ldxi_us(tmp2, tmp, PGXP_GFLAGS);
+		jit_ldxi_us(tmp4, tmp3, PGXP_GFLAGS);
+		jit_orr(tmp2, tmp2, tmp4);
+		jit_stxi_s(PGXP_GFLAGS, tmp3, tmp2);
+		break;
+	default:
+		break;
+	}
+
+	(void)n3;
 	lightrec_free_reg(reg_cache, rt);
 	lightrec_free_reg(reg_cache, tmp);
 	lightrec_free_reg(reg_cache, tmp2);
 	lightrec_free_reg(reg_cache, tmp3);
-	if (tmp4)
+	if (pgxp) {
 		lightrec_free_reg(reg_cache, tmp4);
+		lightrec_free_reg(reg_cache, tmp5);
+	}
 	return true;
 }
 
@@ -441,6 +596,20 @@ patch("pgxp/pgxp_mem.c", [
      "_Static_assert(USER_MEM_COUNT == 0x200000 / 4, \"ScratchOffset cambió\");\n\n"
      "void PGXP_InitMem()"),
 ], "psxk2_pgxp_user")
+
+patch("pgxp/pgxp_gte.c", [
+    ("PGXP_value* GTE_data_reg = GTE_data_reg_mem;\n",
+     "PGXP_value* GTE_data_reg = GTE_data_reg_mem;\nvoid *psxk2_pgxp_gtereg = GTE_data_reg_mem;\n"),
+], "psxk2_pgxp_gtereg")
+
+patch("mednafen/psx/cpu.h", [
+    ("#define LIGHTREC_CODEBUFFER_SIZE 8*1024*1024",
+     "/* PSX-K2: el tamaño lo decide el búfer JIT de kaiHEN (jit_bridge.cpp) */\n"
+     "#ifdef __cplusplus\nextern \"C\" {\n#endif\n"
+     "extern unsigned int psxk2_jit_codesize;\n"
+     "#ifdef __cplusplus\n}\n#endif\n"
+     "#define LIGHTREC_CODEBUFFER_SIZE (psxk2_jit_codesize)"),
+], "psxk2_jit_codesize")
 
 patch("pgxp/pgxp_cpu.c", [
     ("PGXP_value* CPU_reg = CPU_reg_mem;\n",
