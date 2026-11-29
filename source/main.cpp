@@ -59,7 +59,10 @@ int main(int argc, char** argv) {
     unsigned lastFpsSerial = 0, slowSeconds = 0; double lastGuardAction = -100;
 
     // Protección de rendimiento: cada bajada se comprueba y se deshace si no sirve
-    struct { bool active = false; const char* id = ""; int oldIdx = 0; float fpsBefore = 0; double at = 0; } trial;
+    struct { bool active = false, gpu = false; const char* id = ""; const char* label = ""; int oldIdx = 0;
+             float fpsBefore = 0; double at = 0; } trial;
+    int cpuStep = 0;
+    bool boostApplied = false;
     bool cpuBound = false, cpuWarned = false;
     double lastLoadT = 0;
     double paceAcc = 0.0;                         // ritmo de juegos PAL en pantalla de 60 Hz
@@ -107,23 +110,22 @@ int main(int argc, char** argv) {
             // Relativo a la velocidad del juego: un juego PAL va bien a 50 fps (antes se tomaba como lento)
             slowSeconds = (t > 15 && core.fps() < core.nominalFps() * 0.95) ? slowSeconds + 1 : 0;
             const char* guard = cfg.value("perf_guard");
-            if (t < lastLoadT) { cpuBound = cpuWarned = false; trial.active = false; lastGuardAction = 0; }   // juego nuevo o reinicio
+            if (t < lastLoadT) { cpuBound = cpuWarned = false; trial.active = false; lastGuardAction = 0; cpuStep = 0; }
             lastLoadT = t;
-            // Comprobación de cada bajada: si a los 8 s no ha subido al menos 2 fps, no era la GPU.
-            // Se deshace (no se pierde calidad para nada) y no se baja nada más en esta partida.
+            // Cada cambio de la protección es una prueba: a los 8 s, si no ganó al menos 2 fps, se deshace
+            // (nunca se pierde calidad a cambio de nada).
             if (trial.active && t - trial.at >= 8) {
                 float gain = core.fps() - trial.fpsBefore;
                 Scope prev = cfg.editScope;
                 cfg.editScope = Scope::Game;
                 if (gain < 2.f) {
                     cfg.setIndex(trial.id, trial.oldIdx);
-                    cpuBound = true;
-                    LOGI("[perf] bajar %s no sirvió (%+.1f fps, emulación %.1f ms): se deshace, el límite es la CPU",
-                         trial.id, gain, perf::get().avg[perf::Emu]);
-                    menu.toast("Límite de CPU, no de GPU: se restauró la calidad. Prueba Framebuffer por software "
-                               "desactivado o PGXP \"Solo memoria\"");
+                    if (trial.gpu) cpuBound = true;
+                    LOGI("[perf] %s no sirvió (%+.1f fps, emulación %.1f ms): se deshace", trial.id, gain,
+                         perf::get().avg[perf::Emu]);
                 } else {
-                    LOGI("[perf] bajar %s sirvió: %+.1f fps", trial.id, gain);
+                    LOGI("[perf] %s sirvió: %+.1f fps", trial.id, gain);
+                    menu.toast(std::string(trial.label) + ": " + std::to_string((int)(gain + 0.5f)) + " fps más");
                 }
                 cfg.editScope = prev;
                 trial.active = false;
@@ -133,43 +135,57 @@ int main(int argc, char** argv) {
                 lastGuardAction = t; slowSeconds = 0;
                 int res = cfg.index("internal_res"), msaa = cfg.index("msaa");
                 bool vk = !strcmp(cfg.activeRenderer(), "hardware_vk");
-                // Primero se baja lo que cuesta GPU (el núcleo espera a la GPU dentro de su frame, así que el
-                // tiempo de emulación también sube cuando la GPU va justa). Si ya no queda nada que bajar y la
-                // emulación se come el frame, el cuello es la CPU.
                 float emu = perf::get().avg[perf::Emu];
                 float budget = 1000.f / (float)core.nominalFps();   // 16,7 ms (NTSC) o 20 ms (PAL)
-                if (!cpuBound && !strcmp(guard, "auto") && ((vk && msaa > 0) || res > 0)) {
+                // Si la emulación sola ya pasa del tiempo de un frame, es la CPU: no se toca la imagen
+                if (emu >= budget * 0.95f) cpuBound = true;
+                auto startTrial = [&](const char* id, int newIdx, const char* label, bool gpu) {
                     trial.active = true; trial.at = t; trial.fpsBefore = core.fps();
-                    trial.id = (vk && msaa > 0) ? "msaa" : "internal_res";
-                    trial.oldIdx = (vk && msaa > 0) ? msaa : res;
+                    trial.id = id; trial.oldIdx = cfg.index(id); trial.label = label; trial.gpu = gpu;
                     Scope prev = cfg.editScope;
                     cfg.editScope = Scope::Game;
-                    if (vk && msaa > 0) {              // el MSAA es lo más caro: se baja primero
-                        cfg.setIndex("msaa", msaa - 1);
-                        LOGI("[perf] %.1f fps: MSAA %d -> %d", core.fps(), msaa, msaa - 1);
-                        menu.toast(msaa - 1 ? "Rendimiento: MSAA bajado a " + std::to_string(1 << (msaa - 1)) + "x"
-                                            : std::string("Rendimiento: MSAA desactivado"));
-                    } else {
-                        cfg.setIndex("internal_res", res - 1);
-                        LOGI("[perf] %.1f fps: resolución interna %d -> %d", core.fps(), res, res - 1);
-                        menu.toast("Rendimiento: resolución interna bajada a " + std::to_string(1 << (res - 1)) + "x");
-                    }
+                    cfg.setIndex(id, newIdx);
                     cfg.editScope = prev;
-                } else if (cpuBound || emu > budget * 0.8f) {
-                    LOGI("[perf] %.1f fps limitado por CPU (emulación %.1f ms de %.1f)", core.fps(), emu, budget);
-                    if (!cpuWarned) {
-                        menu.toast("Rendimiento bajo por CPU (" + std::to_string((int)emu) + " ms): prueba Framebuffer "
-                                   "por software desactivado, PGXP \"Solo memoria\" o el modo boost");
-                        cpuWarned = true;
+                    LOGI("[perf] %.1f fps (emulación %.1f ms de %.1f): prueba %s", core.fps(), emu, budget, label);
+                    menu.toast(std::string("Rendimiento: probando ") + label);
+                };
+                bool acted = false;
+                if (!strcmp(guard, "auto") && cpuBound) {
+                    // Escalera de CPU: solo cosas que no cambian cómo se ve el juego
+                    while (!acted && cpuStep < 3) {
+                        int step = cpuStep++;
+                        if (step == 0 && cfg.index("software_fb") == 0) {
+                            startTrial("software_fb", 1, "framebuffer por software desactivado", false); acted = true;
+                        } else if (step == 1 && !cfg.isOn("cpu_boost")) {
+                            startTrial("cpu_boost", 1, "modo boost de CPU", false); acted = true;
+                        } else if (step == 2 && cfg.index("pgxp_mode") == 2) {
+                            startTrial("pgxp_mode", 1, "PGXP solo memoria", false); acted = true;
+                        }
                     }
-                } else {
-                    menu.toast("Rendimiento bajo (" + std::to_string((int)core.fps()) + " fps): baja la resolución o el MSAA");
+                } else if (!strcmp(guard, "auto") && ((vk && msaa > 0) || res > 0)) {
+                    if (vk && msaa > 0) startTrial("msaa", msaa - 1, "MSAA más bajo", true);
+                    else startTrial("internal_res", res - 1, "resolución interna más baja", true);
+                    acted = true;
+                }
+                if (!acted && !cpuWarned && cpuBound) {
+                    LOGI("[perf] %.1f fps limitado por CPU (emulación %.1f ms de %.1f), sin más ajustes que probar",
+                         core.fps(), emu, budget);
+                    menu.toast("Este juego pide más CPU de la que hay en esta zona (" + std::to_string((int)emu) + " ms)");
+                    cpuWarned = true;
                 }
             }
         }
 
         if (menu.screenshotRequested) { shotPending = true; menu.screenshotRequested = false; }
 
+        {   // Modo boost: se aplica en vivo (antes solo al cargar el juego)
+            bool want = core.loaded() && cfg.isOn("cpu_boost");
+            if (want != boostApplied) {
+                appletSetCpuBoostMode(want ? ApmCpuBoostMode_FastLoad : ApmCpuBoostMode_Normal);
+                boostApplied = want;
+                LOGI("[perf] modo boost %s", want ? "activado" : "desactivado");
+            }
+        }
         bool fastFwd = input.fastForward() || menu.turbo;
         video.setLive(core.loaded() && !menu.open && !fastFwd);
         // Juego PAL (50 fps) con la pantalla a 60 Hz: se emula 5 de cada 6 vueltas (si no, iba un 20 % rápido)
