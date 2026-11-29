@@ -432,6 +432,7 @@ void VkPresenter::blit(VkImage src, VkImageLayout srcLayout, unsigned w, unsigne
 }
 
 void VkPresenter::presentCore(unsigned w, unsigned h, int vx, int vy, int vw, int vh, bool linear) {
+    lastSrcW_ = w; lastSrcH_ = h; lastSrcHw_ = true;
     VKDIAG("[vk] presentCore %ux%u -> viewport %d,%d %dx%d (imagen del núcleo: %s)", w, h, vx, vy, vw, vh,
            hasCoreImg_ ? "sí" : "NO");
     clearTarget();
@@ -675,6 +676,7 @@ void VkPresenter::presentSw(const void* data, unsigned w, unsigned h, size_t pit
         swLayout_ = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     }
     if (swLayout_ == VK_IMAGE_LAYOUT_UNDEFINED) { clearTarget(); return; }
+    lastSrcW_ = w; lastSrcH_ = h; lastSrcHw_ = false;
     blit(swImg_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, w, h, vx, vy, vw, vh, linear);
 }
 
@@ -769,4 +771,87 @@ void VkPresenter::imguiRender(ImDrawData* dd) {
     beginUiPass();                       // dibuja también el juego (posprocesado) antes de la interfaz
     ImGui_ImplVulkan_RenderDrawData(dd, cmd_[frame_]);
     endUiPass();
+}
+
+// Copia reducida del último frame del juego a memoria (se hace con un envío aparte y se espera: solo al
+// guardar un estado). Lee el frame ya enviado; el que se está grabando ahora no se toca.
+bool VkPresenter::captureThumb(std::vector<uint8_t>& rgba, uint32_t tw, uint32_t th) {
+    if (!dev_ || !lastSrcW_ || !lastSrcH_) return false;
+    VkImage src; VkImageLayout lay;
+    if (lastSrcHw_) {
+        if (!hasCoreImg_ || !coreImg_.create_info.image) return false;
+        src = coreImg_.create_info.image; lay = coreImg_.image_layout;
+    } else {
+        if (!swImg_ || swLayout_ == VK_IMAGE_LAYOUT_UNDEFINED) return false;
+        src = swImg_; lay = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    }
+    VkImage dst; VkDeviceMemory dmem; VkBuffer buf; VkDeviceMemory bmem;
+    VkImageCreateInfo ii = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ii.imageType = VK_IMAGE_TYPE_2D; ii.format = VK_FORMAT_R8G8B8A8_UNORM; ii.extent = {tw, th, 1};
+    ii.mipLevels = 1; ii.arrayLayers = 1; ii.samples = VK_SAMPLE_COUNT_1_BIT; ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (vkCreateImage(dev_, &ii, nullptr, &dst) != VK_SUCCESS) return false;
+    VkMemoryRequirements mr; vkGetImageMemoryRequirements(dev_, dst, &mr);
+    VkMemoryAllocateInfo mai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    mai.allocationSize = mr.size; mai.memoryTypeIndex = memType(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    vkAllocateMemory(dev_, &mai, nullptr, &dmem);
+    vkBindImageMemory(dev_, dst, dmem, 0);
+    VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = (VkDeviceSize)tw * th * 4; bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    vkCreateBuffer(dev_, &bci, nullptr, &buf);
+    VkMemoryRequirements br; vkGetBufferMemoryRequirements(dev_, buf, &br);
+    mai.allocationSize = br.size;
+    mai.memoryTypeIndex = memType(br.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    vkAllocateMemory(dev_, &mai, nullptr, &bmem);
+    vkBindBufferMemory(dev_, buf, bmem, 0);
+
+    VkCommandBuffer cb;
+    VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    cai.commandPool = pool_; cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cai.commandBufferCount = 1;
+    vkAllocateCommandBuffers(dev_, &cai, &cb);
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cb, &bi);
+    auto bar = [&](VkImage img, VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da) {
+        VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = img; b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        b.oldLayout = from; b.newLayout = to; b.srcAccessMask = sa; b.dstAccessMask = da;
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+    if (lay != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+        bar(src, lay, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    bar(dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkImageBlit r = {};
+    r.srcSubresource = r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    r.srcOffsets[1] = {(int32_t)lastSrcW_, (int32_t)lastSrcH_, 1};
+    r.dstOffsets[1] = {(int32_t)tw, (int32_t)th, 1};
+    vkCmdBlitImage(cb, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r, VK_FILTER_LINEAR);
+    if (lay != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+        bar(src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, lay, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT);
+    bar(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    VkBufferImageCopy c = {};
+    c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    c.imageExtent = {tw, th, 1};
+    vkCmdCopyImageToBuffer(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &c);
+    vkEndCommandBuffer(cb);
+    VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkFence f; vkCreateFence(dev_, &fci, nullptr, &f);
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1; si.pCommandBuffers = &cb;
+    VkResult rs;
+    { std::lock_guard<std::mutex> lk(queueLock); rs = vkQueueSubmit(queue_, 1, &si, f); }
+    bool ok = rs == VK_SUCCESS && vkWaitForFences(dev_, 1, &f, VK_TRUE, 2000000000ull) == VK_SUCCESS;
+    if (ok) {
+        void* map;
+        vkMapMemory(dev_, bmem, 0, bci.size, 0, &map);
+        rgba.assign((uint8_t*)map, (uint8_t*)map + bci.size);
+        vkUnmapMemory(dev_, bmem);
+        for (size_t i = 3; i < rgba.size(); i += 4) rgba[i] = 255;   // el alfa del núcleo no significa nada
+    }
+    vkDestroyFence(dev_, f, nullptr);
+    vkFreeCommandBuffers(dev_, pool_, 1, &cb);
+    vkDestroyBuffer(dev_, buf, nullptr); vkFreeMemory(dev_, bmem, nullptr);
+    vkDestroyImage(dev_, dst, nullptr); vkFreeMemory(dev_, dmem, nullptr);
+    return ok;
 }

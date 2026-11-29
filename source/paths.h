@@ -20,7 +20,8 @@ extern std::string root, bios, roms, memcards, states, screenshots, cheats, conf
 void init();
 bool exists(const std::string& p);
 std::string stem(const std::string& path);          // "roms/RE2 (Disc 1).cue" -> "RE2 (Disc 1)"
-std::string ext(const std::string& path);           // en minúsculas, con punto
+std::string ext(const std::string& path);
+std::string statePath(const std::string& stem, int slot);   // estado rápido (+ ".png" = su miniatura)           // en minúsculas, con punto
 std::vector<std::string> scanRoms();                // rutas completas, ordenadas ("x.zip|Juego.cue" si va comprimido)
 // De una lista de rutas relativas, solo los archivos de lanzamiento (oculta pistas de .cue/.ccd/.m3u)
 std::vector<std::string> pickLaunchFiles(const std::vector<std::string>& files,

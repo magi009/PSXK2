@@ -2,6 +2,7 @@
 #include <glad/glad.h>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 class VkPresenter;
 struct ImDrawData;
@@ -66,6 +67,7 @@ public:
 
     void setAspect(float coreAspect) { coreAspect_ = coreAspect; }
     bool screenshot(const std::string& path);
+    bool captureThumb(std::vector<uint8_t>& rgba, int w, int h);   // miniatura del último frame (Vulkan)
 
 private:
     void createSurface();

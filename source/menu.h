@@ -26,6 +26,7 @@ public:
     bool screenshotRequested = false;
     // Carga/cierre diferidos: se ejecutan al inicio del ciclo, nunca a mitad de un frame
     std::string pendingRom;
+    int pendingStateSlot = -1;          // con pendingRom: ranura a cargar al arrancar (-1 = desde el boot)
     bool pendingUnload = false;
     bool pendingReset = false;
     bool turbo = false;           // avance rápido x3 fijado desde el menú
@@ -92,6 +93,15 @@ private:
     // Opciones del juego (mantener pulsado / X)
     bool gameOptsOpen_ = false;
     std::string gameOptsRom_;
+
+    // "Load": ranuras de estado con su miniatura, o empezar desde el boot (memory card virtual)
+    struct SlotInfo { bool exists = false; uint64_t tex = 0; unsigned gen = 0; std::string when; };
+    void openLoad(const std::string& rom);
+    void closeLoad();
+    void drawLoadPanel();
+    bool loadOpen_ = false;
+    std::string loadRom_;
+    SlotInfo loadSlots_[10];
 
     // Confirmación de "Restaurar"
     bool confirmOpen_ = false;

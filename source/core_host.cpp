@@ -1,3 +1,6 @@
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STBI_WRITE_NO_STDIO
+#include "stb_image_write.h"
 #include "core_host.h"
 #include "audio.h"
 #include "config.h"
@@ -386,7 +389,7 @@ double CoreHost::secondsSinceLoad() const {
 }
 
 std::string CoreHost::statePath(int slot) const {
-    return paths::states + "/" + stem_ + ".state" + std::to_string(slot);
+    return paths::statePath(stem_, slot);
 }
 bool CoreHost::stateExists(int slot) const { return loaded_ && paths::exists(statePath(slot)); }
 
@@ -395,7 +398,18 @@ bool CoreHost::saveState(int slot) {
     size_t sz = retro_serialize_size();
     std::vector<unsigned char> buf(sz);
     if (!sz || !retro_serialize(buf.data(), sz)) return false;
-    return paths::writeFile(statePath(slot), buf.data(), sz);
+    if (!paths::writeFile(statePath(slot), buf.data(), sz)) return false;
+    // Miniatura de donde vas (se ve al elegir la ranura en "Load")
+    std::vector<uint8_t> px;
+    if (video_.captureThumb(px, 320, 240)) {
+        std::vector<unsigned char> png;
+        stbi_write_png_to_func([](void* ctx, void* data, int n) {
+            auto* v = (std::vector<unsigned char>*)ctx;
+            v->insert(v->end(), (unsigned char*)data, (unsigned char*)data + n);
+        }, &png, 320, 240, 4, px.data(), 320 * 4);
+        if (!png.empty()) paths::writeFile(statePath(slot) + ".png", png.data(), png.size());
+    }
+    return true;
 }
 
 bool CoreHost::loadState(int slot) {

@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstring>
 #include <ctime>
+#include <sys/stat.h>
 
 // Iconos de botones de la fuente NintendoExt del sistema
 #define G_A  ""
@@ -341,7 +342,7 @@ void Menu::drawSidebar(float w) {
 
 void Menu::drawFooter() {
     std::string hints = G_A " Aceptar    " G_B " " + std::string(core_.loaded() ? "Volver al juego" : "Salir");
-    if (tab_ == 0) hints += "    " G_X " Opciones";
+    if (tab_ == 0) hints += "    " G_Y " Load    " G_X " Opciones";
     if (tab_ == 2) hints += "    " G_ZL " " G_ZR " Categoría";
     hints += "    " G_L " " G_R " Secciones    Stick izq. Mover    Stick dcho. Desplazar";
     if (core_.loaded()) hints += "    " G_MINUS " + " G_PLUS " Menú";
@@ -463,10 +464,27 @@ void Menu::drawLibrary() {
             longFired_ = true; cancelClick_ = true; gameOptsOpen_ = true; gameOptsRom_ = r;
         }
         if (ImGui::IsItemFocused() && (d & HidNpadButton_X)) { gameOptsOpen_ = true; gameOptsRom_ = r; }
-        if (clicked && !longFired_) pendingRom = r;
+        if (ImGui::IsItemFocused() && (d & HidNpadButton_Y)) openLoad(r);
+        // Píldora "Load" (arriba a la izquierda en portadas, a la izquierda del nombre en lista)
+        const char* loadLbl = "Load";
+        ImVec2 ls = ImGui::CalcTextSize(loadLbl);
+        float lpx = 16 * scale_, lpy = 8 * scale_;
+        ImVec2 l0, l1;
+        if (grid) { l0 = ImVec2(p.x + 8 * scale_, p.y + 8 * scale_); }
+        else {
+            float th0 = cardH - 12 * scale_;
+            l0 = ImVec2(p.x + 8 * scale_ + th0 + 18 * scale_ - 8 * scale_, p.y + (cardH - ls.y) * 0.5f - lpy);
+        }
+        l1 = ImVec2(l0.x + ls.x + lpx * 2, l0.y + ls.y + lpy * 2);
+        if (clicked && !longFired_) {
+            ImVec2 mp = io.MousePos;
+            bool byTouch = ImGui::IsMouseReleased(ImGuiMouseButton_Left);   // con A (mando) siempre juega
+            if (byTouch && mp.x >= l0.x - 10 * scale_ && mp.x <= l1.x + 10 * scale_ && mp.y >= l0.y - 10 * scale_ && mp.y <= l1.y + 10 * scale_)
+                openLoad(r);
+            else
+                pendingRom = r, pendingStateSlot = -1;
+        }
         if (visible) {
-            std::string ext = paths::ext(r).substr(1);
-            for (auto& ch : ext) ch = (char)toupper(ch);
             float rad = 14 * scale_;
             if (grid) {
                 ImVec2 c0 = p, c1(p.x + cardW, p.y + coverH);
@@ -496,11 +514,10 @@ void Menu::drawLibrary() {
                     if (st == covers::State::Loading)
                         dl->AddText(ImVec2(p.x + 12 * scale_, p.y + coverH - ImGui::GetFontSize() - 10 * scale_), col(C_MUTED), "Buscando portada...");
                 }
-                // Insignia de formato
-                ImVec2 es = fontSmall_->CalcTextSizeA(fontSmall_->FontSize, FLT_MAX, 0, ext.c_str());
-                ImVec2 b0(p.x + 8 * scale_, p.y + 8 * scale_);
-                dl->AddRectFilled(b0, ImVec2(b0.x + es.x + 12 * scale_, b0.y + es.y + 4 * scale_), col(ImVec4(0, 0, 0, 0.6f)), 6 * scale_);
-                dl->AddText(fontSmall_, fontSmall_->FontSize, ImVec2(b0.x + 6 * scale_, b0.y + 2 * scale_), col(C_TEXT), ext.c_str());
+                // Botón "Load"
+                dl->AddRectFilled(l0, l1, col(focused ? C_ACCENT : ImVec4(0.10f, 0.12f, 0.20f, 0.88f)), 10 * scale_);
+                dl->AddRect(l0, l1, col(C_ACCENT, 0.9f), 10 * scale_, 0, 1.5f * scale_);
+                dl->AddText(ImVec2(l0.x + lpx, l0.y + lpy), col(C_TEXT), loadLbl);
                 // Título completo (la altura de la fila ya se ajustó a él)
                 dl->AddText(fontSmall_, fontSmall_->FontSize, ImVec2(p.x + 4 * scale_, p.y + coverH + 8 * scale_),
                             col(focused ? C_TEXT : ImVec4(0.76f, 0.80f, 0.88f, 1)), name.c_str(), nullptr, cardW - 8 * scale_);
@@ -512,12 +529,9 @@ void Menu::drawLibrary() {
                 ImVec2 t0(p.x + 8 * scale_, p.y + 6 * scale_);
                 if (tex) dl->AddImageRounded((ImTextureID)(uintptr_t)tex, t0, ImVec2(t0.x + tw, t0.y + th), ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 8 * scale_);
                 else dl->AddRectFilled(t0, ImVec2(t0.x + tw, t0.y + th), col(ImVec4(0.20f, 0.20f, 0.36f, 1)), 8 * scale_);
-                ImVec2 es = ImGui::CalcTextSize(ext.c_str());
-                float bx = t0.x + tw + 18 * scale_, by = p.y + (cardH - es.y) * 0.5f;
-                dl->AddRectFilled(ImVec2(bx - 8 * scale_, by - 4 * scale_), ImVec2(bx + es.x + 8 * scale_, by + es.y + 4 * scale_),
-                                  col(focused ? C_ACCENT : ImVec4(0.25f, 0.27f, 0.36f, 1)), 8 * scale_);
-                dl->AddText(ImVec2(bx, by), col(C_TEXT), ext.c_str());
-                dl->AddText(ImVec2(bx + es.x + 30 * scale_, p.y + (cardH - ImGui::GetFontSize()) * 0.5f), col(C_TEXT), name.c_str());
+                dl->AddRectFilled(l0, l1, col(focused ? C_ACCENT : ImVec4(0.25f, 0.27f, 0.36f, 1)), 10 * scale_);
+                dl->AddText(ImVec2(l0.x + lpx, l0.y + lpy), col(C_TEXT), loadLbl);
+                dl->AddText(ImVec2(l1.x + 22 * scale_, p.y + (cardH - ImGui::GetFontSize()) * 0.5f), col(C_TEXT), name.c_str());
             }
         }
         ImGui::PopID();
@@ -549,7 +563,7 @@ void Menu::drawGameOptions() {
         float third = (W - 2 * gap) / 3.f, bh = ImGui::GetFontSize() * 2.2f;
         bool close = (input_.down() & HidNpadButton_B) != 0;
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        if (BigButton("Jugar", C_ACCENT, W, bh * 1.1f)) { pendingRom = gameOptsRom_; close = true; }
+        if (BigButton("Jugar", C_ACCENT, W, bh * 1.1f)) { pendingRom = gameOptsRom_; pendingStateSlot = -1; close = true; }
         ImGui::Dummy(ImVec2(0, 4 * scale_));
         bool online = wasOnline_;
         ImGui::TextColored(C_ACCENT2, "Cambiar portada");
@@ -1002,6 +1016,7 @@ void Menu::draw() {
     if (tab_ == 0) drawLibrary(); else if (tab_ == 1) drawGame(); else if (tab_ == 2) drawSettings(); else drawInfo();
     drawConfirm();
     drawGameOptions();
+    drawLoadPanel();
     drawKeepChanges();
     ImGui::EndChild();
     ImGui::PopStyleVar();
@@ -1128,4 +1143,103 @@ void Menu::drawPerfPanel() {
     y += lh;
     snprintf(b, sizeof b, "%s  \u00B7  %ux%u", video_.isVulkan() ? "Vulkan" : "OpenGL", video_.screenW(), video_.screenH());
     dl->AddText(f, fs, ImVec2(x, y), col(C_MUTED), b);
+}
+
+// ------------------------------------------------------------------ Load (estados del juego)
+void Menu::openLoad(const std::string& rom) {
+    closeLoad();
+    loadRom_ = rom; loadOpen_ = true;
+    std::string stem = paths::stem(rom);
+    unsigned gen = video_.textureGeneration();
+    for (int i = 0; i < 10; i++) {
+        SlotInfo& si = loadSlots_[i];
+        std::string sp = paths::statePath(stem, i);
+        struct stat st;
+        if (stat(sp.c_str(), &st) != 0) continue;
+        si.exists = true;
+        char when[48];
+        strftime(when, sizeof when, "%d/%m/%Y  %H:%M", localtime(&st.st_mtime));
+        si.when = when;
+        std::vector<unsigned char> file;
+        if (paths::readFile(sp + ".png", file)) {
+            int w, h, n;
+            unsigned char* px = stbi_load_from_memory(file.data(), (int)file.size(), &w, &h, &n, 4);
+            if (px) { si.tex = video_.createTexture(px, w, h); si.gen = gen; stbi_image_free(px); }
+        }
+    }
+}
+
+void Menu::closeLoad() {
+    unsigned gen = video_.textureGeneration();
+    for (auto& si : loadSlots_) {
+        if (si.tex && si.gen == gen) video_.destroyTexture(si.tex);
+        si = SlotInfo();
+    }
+    loadOpen_ = false;
+}
+
+void Menu::drawLoadPanel() {
+    if (loadOpen_ && !ImGui::IsPopupOpen("loadpanel")) ImGui::OpenPopup("loadpanel");
+    ImGuiIO& io = ImGui::GetIO();
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), 0, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(io.DisplaySize.x * 0.78f, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(30 * scale_, 24 * scale_));
+    if (ImGui::BeginPopupModal("loadpanel", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize)) {
+        std::string name = paths::stem(loadRom_);
+        bool close = (input_.down() & HidNpadButton_B) != 0;
+        ImGui::PushFont(fontTitle_); ImGui::TextWrapped("%s", name.c_str()); ImGui::PopFont();
+        bool any = false;
+        for (auto& si : loadSlots_) any |= si.exists;
+        ImGui::TextColored(C_MUTED, any ? "Elige dónde seguir, o empieza desde el boot con tu memory card."
+                                        : "Este juego no tiene estados guardados todavía.");
+        ImGui::Dummy(ImVec2(0, 6 * scale_));
+
+        unsigned gen = video_.textureGeneration();
+        const int cols = 5;
+        float W = ImGui::GetContentRegionAvail().x, gap = 16 * scale_;
+        float cw = (W - gap * (cols - 1)) / cols, ch = cw * 0.75f;
+        bool focusSet = false;
+        for (int i = 0; i < 10; i++) {
+            SlotInfo& si = loadSlots_[i];
+            if (i % cols) ImGui::SameLine(0, gap);
+            ImGui::PushID(i);
+            ImGui::BeginGroup();
+            ImVec2 p = ImGui::GetCursorScreenPos();
+            ImGui::BeginDisabled(!si.exists);
+            bool clicked = ImGui::Selectable("##slot", false, 0, ImVec2(cw, ch + ImGui::GetFontSize() * 2.3f));
+            ImGui::EndDisabled();
+            if (si.exists && !focusSet && ImGui::IsWindowAppearing()) { ImGui::SetItemDefaultFocus(); focusSet = true; }
+            bool foc = ImGui::IsItemFocused() || ImGui::IsItemHovered();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            ImVec2 c1(p.x + cw, p.y + ch);
+            if (si.tex && si.gen == gen)
+                dl->AddImageRounded((ImTextureID)(uintptr_t)si.tex, p, c1, ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, 10 * scale_);
+            else
+                dl->AddRectFilled(p, c1, col(si.exists ? ImVec4(0.16f, 0.18f, 0.28f, 1) : ImVec4(0.10f, 0.11f, 0.16f, 1)), 10 * scale_);
+            if (!si.exists) {
+                ImVec2 ts = ImGui::CalcTextSize("Vacía");
+                dl->AddText(ImVec2(p.x + (cw - ts.x) * 0.5f, p.y + (ch - ts.y) * 0.5f), col(C_MUTED, 0.7f), "Vacía");
+            }
+            if (foc && si.exists) dl->AddRect(ImVec2(p.x - 4 * scale_, p.y - 4 * scale_), ImVec2(c1.x + 4 * scale_, c1.y + 4 * scale_),
+                                              col(C_ACCENT), 12 * scale_, 0, 3 * scale_);
+            char lbl[32]; snprintf(lbl, sizeof lbl, "Ranura %d", i);
+            dl->AddText(ImVec2(p.x + 2 * scale_, c1.y + 6 * scale_), col(si.exists ? C_TEXT : C_MUTED), lbl);
+            if (si.exists)
+                dl->AddText(fontSmall_, fontSmall_->FontSize, ImVec2(p.x + 2 * scale_, c1.y + 8 * scale_ + ImGui::GetFontSize()),
+                            col(C_MUTED), si.when.c_str());
+            ImGui::EndGroup();
+            ImGui::PopID();
+            if (clicked && si.exists) { pendingRom = loadRom_; pendingStateSlot = i; close = true; }
+        }
+        ImGui::Dummy(ImVec2(0, 8 * scale_));
+        float bh = ImGui::GetFontSize() * 2.2f, half = (W - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+        if (!any && ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (BigButton("Empezar desde el boot", C_ACCENT, half, bh)) { pendingRom = loadRom_; pendingStateSlot = -1; close = true; }
+        ImGui::SameLine();
+        if (BigButton("Cerrar", C_PANEL2, half, bh)) close = true;
+        ImGui::TextColored(C_MUTED, "Desde el boot: el juego arranca normal y usa tu memory card virtual.");
+        if (close) { ImGui::CloseCurrentPopup(); closeLoad(); }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar();
 }

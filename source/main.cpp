@@ -79,7 +79,8 @@ int main(int argc, char** argv) {
     bool cpuBound = false, cpuWarned = false;
     double lastLoadT = 0;
     double lastVideoT = -1;   // último segundo con vídeo (MDEC) en marcha
-    double paceAcc = 0.0;                         // ritmo de juegos PAL en pantalla de 60 Hz
+    double paceAcc = 0.0;
+    int bootSlot = -1, stateAfterLoad = -1, stateDelay = 0;   // "Load" desde la biblioteca
     while (appletMainLoop() && !menu.quit) {
         u64 tFrame = perf::now();
         input.update();
@@ -88,19 +89,34 @@ int main(int argc, char** argv) {
         // Carga/cierre de juego fuera de cualquier frame (Vulkan puede cambiar de dispositivo)
         if (menu.pendingUnload) { menu.pendingUnload = false; core.unloadGame(); }
         if (menu.pendingReset) { menu.pendingReset = false; core.reset(); }
+        // Tras cargar con "Load": el estado se aplica a los pocos ciclos, con el renderizador ya listo
+        auto loaded = [&](const std::string& rom) {
+            menu.onGameLoaded(rom);
+            if (bootSlot >= 0) { stateAfterLoad = bootSlot; stateDelay = 3; }
+            bootSlot = -1;
+        };
         if (!menu.pendingRom.empty()) {
             std::string rom = menu.pendingRom, err;
             menu.pendingRom.clear();
+            bootSlot = menu.pendingStateSlot; menu.pendingStateSlot = -1;
             if (romarc::isVirtual(rom)) {
                 // Juego comprimido: se descomprime en segundo plano y se carga al terminar
                 if (romarc::state() != romarc::State::Running) romarc::startExtract(rom);
-            } else if (core.loadGame(rom, err)) menu.onGameLoaded(rom); else menu.setError(err);
+            } else if (core.loadGame(rom, err)) loaded(rom); else { menu.setError(err); bootSlot = -1; }
+        }
+        if (stateAfterLoad >= 0 && core.loaded() && --stateDelay <= 0) {
+            int sl = stateAfterLoad; stateAfterLoad = -1;
+            bool ok = core.loadState(sl);
+            LOGI("[main] estado %d al arrancar: %s", sl, ok ? "cargado" : "error");
+            menu.toast(ok ? "Estado " + std::to_string(sl) + " cargado" : "No se pudo cargar el estado " + std::to_string(sl));
+            if (ok) menu.open = false;
         }
         if (romarc::state() == romarc::State::Done) {
             std::string rom = romarc::result(), err;
             romarc::reset();
-            if (core.loadGame(rom, err)) menu.onGameLoaded(rom); else menu.setError(err);
+            if (core.loadGame(rom, err)) loaded(rom); else { menu.setError(err); bootSlot = -1; }
         } else if (romarc::state() == romarc::State::Failed) {
+            bootSlot = -1;
             menu.setError(romarc::error());
             romarc::reset();
         }

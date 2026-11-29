@@ -31,10 +31,14 @@ void init() {
 bool exists(const std::string& p) { struct stat st; return stat(p.c_str(), &st) == 0; }
 
 std::string stem(const std::string& path) {
-    size_t s = path.find_last_of('/');
+    size_t s = path.find_last_of("/|");   // también "x.zip|Juego.cue" (juego dentro de un comprimido)
     std::string f = (s == std::string::npos) ? path : path.substr(s + 1);
     size_t d = f.find_last_of('.');
     return d == std::string::npos ? f : f.substr(0, d);
+}
+
+std::string statePath(const std::string& stem, int slot) {
+    return states + "/" + stem + ".state" + std::to_string(slot);
 }
 
 std::string ext(const std::string& path) {

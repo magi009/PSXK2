@@ -31,6 +31,8 @@ public:
 
     // Texturas para la interfaz (portadas). Devuelve el ImTextureID (0 = error).
     uint64_t createTexture(const uint8_t* rgba, int w, int h);
+    // Miniatura del último frame del juego (RGBA tw x th), para las ranuras de estado
+    bool captureThumb(std::vector<uint8_t>& rgba, uint32_t tw, uint32_t th);
     void destroyTexture(uint64_t id);
     unsigned generation() const { return gen_; }   // cambia cuando se recrea el dispositivo
 
@@ -123,6 +125,7 @@ private:
 
     // Estado del núcleo para este frame
     retro_vulkan_image coreImg_ = {};
+    uint32_t lastSrcW_ = 0, lastSrcH_ = 0; bool lastSrcHw_ = false;   // último frame mostrado (miniaturas)
     bool hasCoreImg_ = false;
     std::vector<VkSemaphore> coreWait_;
     std::vector<VkCommandBuffer> coreCmds_;

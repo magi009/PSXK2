@@ -463,6 +463,10 @@ void Video::imguiRender(ImDrawData* dd) {
 }
 
 // ------------------------------------------------------------------ captura BMP 24 bits
+bool Video::captureThumb(std::vector<uint8_t>& rgba, int w, int h) {
+    return vk_ && vk_->captureThumb(rgba, (uint32_t)w, (uint32_t)h);
+}
+
 bool Video::screenshot(const std::string& path) {
     if (vk_) return false;   // pendiente: copia del swapchain a buffer en Vulkan
     if (vpW_ <= 0 || vpH_ <= 0) return false;
