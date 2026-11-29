@@ -149,8 +149,8 @@ Config::Config() {
         "Traduce el código de la PlayStation a código de la Switch 2 en vez de interpretarlo instrucción a "
         "instrucción: la emulación va varias veces más rápida y deja sitio para resolución alta, MSAA y "
         "filtros. Usa el JIT de kaiHEN. Es experimental: si un juego se cuelga o hace cosas raras, "
-        "desactívalo solo para ese juego. Si el sistema no da JIT, se queda en el intérprete. Ojo: con "
-        "PGXP activado cada acceso a memoria pasa por una ruta lenta y casi no se nota la mejora.", true},
+        "desactívalo solo para ese juego. Si el sistema no da JIT, se queda en el intérprete. Con PGXP "
+        "también acelera (la precisión de PGXP se copia dentro del código traducido), algo menos que sin él.", true},
     {"cpu_freq", "Overclock de CPU", C_CPU, "beetle_psx_hw_cpu_freq_scale",
         {{"100% (nativo)", "100%"}, {"125%", "125%"}, {"150%", "150%"}, {"200%", "200%"}, {"300%", "300%"}}, 0,
         "Reduce bajones de FPS del juego original. Puede romper juegos sensibles al tiempo.", true},

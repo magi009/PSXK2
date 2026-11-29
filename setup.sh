@@ -173,7 +173,39 @@ def patch(path, pairs, marker):
     open(p, "w").write(s)
 
 SOFT = r"""
-/* PSX-K2: acceso directo con espejos por software para hosts sin espejos de RAM. */
+/* PSX-K2: acceso directo con espejos por software para hosts sin espejos de RAM.
+ * Con PGXP activo (psxk2_pgxp_inline) LW/SW también copian la sombra de precisión de PGXP
+ * en línea, igual que PGXP_CPU_LW / PGXP_CPU_SW, sin pasar por C. */
+extern int psxk2_pgxp_inline;
+extern void *psxk2_pgxp_user, *psxk2_pgxp_scratch, *psxk2_pgxp_bits, *psxk2_pgxp_cpureg;
+#define PSXK2_PGXP_SZ     28	/* sizeof(PGXP_value) */
+#define PSXK2_PGXP_FLAGS  12
+#define PSXK2_PGXP_VALUE  20
+#define PSXK2_PGXP_SCRIDX (0x200000 / 4)	/* ScratchOffset */
+
+static void psxk2_pgxp_copy(jit_state_t *_jit, u8 dst, u8 src, u8 t)
+{
+	jit_ldxi_l(t, src, 0);  jit_stxi_l(0, dst, t);
+	jit_ldxi_l(t, src, 8);  jit_stxi_l(8, dst, t);
+	jit_ldxi_l(t, src, 16); jit_stxi_l(16, dst, t);
+	jit_ldxi_i(t, src, 24); jit_stxi_i(24, dst, t);
+}
+
+/* flags &= (shadow->value == val) ? ~0 : INV_VALID_ALL; comparación de 32 bits */
+static void psxk2_pgxp_validate(jit_state_t *_jit, u8 shadow, u8 val, u8 t1, u8 t2)
+{
+	jit_node_t *same;
+
+	jit_ldxi_ui(t2, shadow, PSXK2_PGXP_VALUE);
+	jit_xorr(t2, t2, val);
+	jit_lshi(t2, t2, 32);
+	same = jit_beqi(t2, 0);
+	jit_ldxi_ui(t1, shadow, PSXK2_PGXP_FLAGS);
+	jit_andi(t1, t1, 0xfefefefe);
+	jit_stxi_i(PSXK2_PGXP_FLAGS, shadow, t1);
+	jit_patch(same);
+}
+
 static bool psxk2_rec_soft_direct(struct lightrec_cstate *cstate,
 				  const struct block *block, u16 offset,
 				  jit_code_t code, bool is_load,
@@ -185,14 +217,20 @@ static bool psxk2_rec_soft_direct(struct lightrec_cstate *cstate,
 	union code c = op->c;
 	jit_state_t *_jit = block->_jit;
 	struct native_register *regs_backup;
-	jit_node_t *to_ram, *to_scr, *to_go;
+	jit_node_t *to_ram, *to_scr, *to_go, *not_written, *done;
 	bool load_delay = is_load && op_flag_load_delay(op->flags) && !cstate->no_load_delay;
-	u8 rs, rt, tmp, tmp2, tmp3, out_reg = 0, flags = REG_EXT;
+	bool pgxp = psxk2_pgxp_inline != 0;
+	u8 rs, rt, tmp, tmp2, tmp3, tmp4 = 0, out_reg = 0, flags = REG_EXT;
+	intptr_t creg;
 
 	switch (c.i.op) {
-	case OP_LB: case OP_LBU: case OP_LH: case OP_LHU: case OP_LW: case OP_LWC2:
-	case OP_SB: case OP_SH: case OP_SW: case OP_SWC2:
+	case OP_LW: case OP_SW:
 		break;
+	case OP_LB: case OP_LBU: case OP_LH: case OP_LHU: case OP_LWC2:
+	case OP_SB: case OP_SH: case OP_SWC2:
+		if (!pgxp)	/* con PGXP estos siguen por la ruta en C */
+			break;
+		fallthrough;
 	default:
 		return false;
 	}
@@ -207,6 +245,7 @@ static bool psxk2_rec_soft_direct(struct lightrec_cstate *cstate,
 		else
 			return false;
 	}
+	creg = (intptr_t)psxk2_pgxp_cpureg + (intptr_t)c.i.rt * PSXK2_PGXP_SZ;
 
 	_jit_note(block->_jit, __FILE__, __LINE__);
 
@@ -217,6 +256,8 @@ static bool psxk2_rec_soft_direct(struct lightrec_cstate *cstate,
 	tmp  = lightrec_alloc_reg_temp(reg_cache, _jit);
 	tmp2 = lightrec_alloc_reg_temp(reg_cache, _jit);
 	tmp3 = lightrec_alloc_reg_temp(reg_cache, _jit);
+	if (pgxp && !is_load)
+		tmp4 = lightrec_alloc_reg_temp(reg_cache, _jit);
 	if (c.i.imm)
 		jit_addi(tmp, rs, (s16)c.i.imm);
 	else
@@ -240,8 +281,13 @@ static bool psxk2_rec_soft_direct(struct lightrec_cstate *cstate,
 
 	/* Scratchpad: host = dirección + offset_scratch */
 	jit_patch(to_scr);
-	jit_movi(tmp2, state->offset_scratch);
-	jit_addr(tmp, tmp, tmp2);
+	if (pgxp) {
+		jit_rshi_u(tmp2, tmp2, 2);			/* índice en ScratchMem */
+		jit_muli(tmp3, tmp2, PSXK2_PGXP_SZ);
+		jit_addi(tmp3, tmp3, (intptr_t)psxk2_pgxp_scratch);
+		jit_addi(tmp2, tmp2, PSXK2_PGXP_SCRIDX);	/* índice empaquetado */
+	}
+	jit_addi(tmp, tmp, state->offset_scratch);
 	to_go = jit_b();
 
 	/* RAM: espejos por software (& 2 MB) y se invalida el bloque que hubiera ahí */
@@ -258,25 +304,72 @@ static bool psxk2_rec_soft_direct(struct lightrec_cstate *cstate,
 		else
 			jit_stxi(lightrec_offset(code_lut), tmp2, tmp3);
 	}
-	jit_movi(tmp2, state->offset_ram);
-	jit_addr(tmp, tmp, tmp2);
+	if (pgxp) {
+		jit_rshi_u(tmp2, tmp, 2);			/* índice en UserMem */
+		jit_muli(tmp3, tmp2, PSXK2_PGXP_SZ);
+		jit_addi(tmp3, tmp3, (intptr_t)psxk2_pgxp_user);
+	}
+	jit_addi(tmp, tmp, state->offset_ram);
 
 	jit_patch(to_go);
-	lightrec_free_reg(reg_cache, tmp2);
-	lightrec_free_reg(reg_cache, tmp3);
+	/* tmp = host, tmp2 = índice PGXP empaquetado, tmp3 = sombra PGXP en memoria */
 
 	if (is_load) {
 		if (is_unsigned)
 			flags |= REG_ZEXT;
 		rt = lightrec_alloc_reg_out(reg_cache, _jit, out_reg, flags);
 		jit_new_node_www(code, rt, tmp, 0);
+
+		if (pgxp) {
+			/* ValidateAndCopyMem(&CPU_reg[rt], addr, valor) */
+			jit_rshi_u(tmp, tmp2, 5);
+			jit_lshi(tmp, tmp, 2);
+			jit_addi(tmp, tmp, (intptr_t)psxk2_pgxp_bits);
+			jit_ldr_ui(tmp, tmp);
+			jit_andi(tmp2, tmp2, 31);
+			jit_rshr_u(tmp, tmp, tmp2);
+			not_written = jit_bmci(tmp, 1);
+			psxk2_pgxp_validate(_jit, tmp3, rt, tmp, tmp2);
+			jit_movi(tmp2, creg);
+			psxk2_pgxp_copy(_jit, tmp2, tmp3, tmp);
+			done = jit_b();
+			jit_patch(not_written);			/* nunca escrita: sombra = 0 */
+			jit_movi(tmp2, creg);
+			jit_movi(tmp, 0);
+			jit_stxi_l(0, tmp2, tmp);
+			jit_stxi_l(8, tmp2, tmp);
+			jit_stxi_l(16, tmp2, tmp);
+			jit_stxi_i(24, tmp2, tmp);
+			jit_patch(done);
+		}
 	} else {
 		rt = lightrec_alloc_reg_in(reg_cache, _jit,
 					   c.i.op == OP_SWC2 ? REG_TEMP : c.i.rt, 0);
 		jit_new_node_www(code, 0, tmp, rt);
+
+		if (pgxp) {
+			/* MemBitSet(índice) */
+			jit_rshi_u(tmp, tmp2, 5);
+			jit_lshi(tmp, tmp, 2);
+			jit_addi(tmp, tmp, (intptr_t)psxk2_pgxp_bits);
+			jit_andi(tmp2, tmp2, 31);
+			jit_movi(tmp4, 1);
+			jit_lshr(tmp4, tmp4, tmp2);
+			jit_ldr_ui(tmp2, tmp);
+			jit_orr(tmp2, tmp2, tmp4);
+			jit_str_i(tmp, tmp2);
+			/* Validate(&CPU_reg[rt], valor); WriteMem: sombra en memoria = CPU_reg[rt] */
+			jit_movi(tmp, creg);
+			psxk2_pgxp_validate(_jit, tmp, rt, tmp2, tmp4);
+			psxk2_pgxp_copy(_jit, tmp3, tmp, tmp2);
+		}
 	}
 	lightrec_free_reg(reg_cache, rt);
 	lightrec_free_reg(reg_cache, tmp);
+	lightrec_free_reg(reg_cache, tmp2);
+	lightrec_free_reg(reg_cache, tmp3);
+	if (tmp4)
+		lightrec_free_reg(reg_cache, tmp4);
 	return true;
 }
 
@@ -303,10 +396,65 @@ patch("emitter.c", [
 
 # Etiquetar como acceso directo también sin espejos (el emisor de arriba lo hace seguro)
 patch("lightrec.c", [
+    ("\tbool was_tagged = true;\n",
+     "\tbool was_tagged = true;\n\textern int psxk2_pgxp_inline;\n"),
+    ("\t\tif (flags && !LIGHTREC_FLAGS_GET_IO_MODE(*flags))\n\t\t\t*flags |= LIGHTREC_IO_MODE(LIGHTREC_IO_HW);\n\n\t\tops = map->ops;",
+     "\t\tif (flags && !LIGHTREC_FLAGS_GET_IO_MODE(*flags)) {\n"
+     "\t\t\t/* PSX-K2: con PGXP la RAM y el scratchpad tienen ops; el emisor\n"
+     "\t\t\t * psxk2_rec_soft_direct copia la sombra de PGXP en línea */\n"
+     "\t\t\tif (psxk2_pgxp_inline && !(op.i.rs && base == 0x0) &&\n"
+     "\t\t\t    (map == &state->maps[PSX_MAP_KERNEL_USER_RAM] ||\n"
+     "\t\t\t     map == &state->maps[PSX_MAP_SCRATCH_PAD]))\n"
+     "\t\t\t\t*flags |= LIGHTREC_IO_MODE(LIGHTREC_IO_DIRECT);\n"
+     "\t\t\telse\n"
+     "\t\t\t\t*flags |= LIGHTREC_IO_MODE(LIGHTREC_IO_HW);\n"
+     "\t\t}\n\n\t\tops = map->ops;"),
     ("\t\t\telse if (state->mirrors_mapped)\n\t\t\t\t*flags |= LIGHTREC_IO_MODE(LIGHTREC_IO_DIRECT);",
      "\t\t\telse if (1 /* PSX-K2: psxk2_rec_soft_direct protege el caso sin espejos */ || state->mirrors_mapped)\n\t\t\t\t*flags |= LIGHTREC_IO_MODE(LIGHTREC_IO_DIRECT);"),
-], "PSX-K2: psxk2_rec_soft_direct")
+], "PSX-K2: psxk2_rec_soft_direct protege")
 PY2
+
+# PGXP en línea para el dynarec: se exportan las tablas de sombra de PGXP para que el código
+# traducido las lea y escriba directamente (ver psxk2_rec_soft_direct), y se activa con PGXP.
+python3 - <<'PY3'
+R = "third_party/beetle-psx"
+def patch(path, pairs, marker):
+    p = f"{R}/{path}"
+    s = open(p).read()
+    if marker in s:
+        return
+    for old, new in pairs:
+        assert old in s, f"{path}: no se encontró {old[:70]!r}"
+        s = s.replace(old, new, 1)
+    open(p, "w").write(s)
+
+patch("pgxp/pgxp_mem.c", [
+    ('#include "pgxp_value.h"\n', '#include "pgxp_value.h"\n#include <stddef.h>\n'),
+    ("void PGXP_InitMem()",
+     "/* PSX-K2: tablas para el PGXP en línea del dynarec */\n"
+     "void *psxk2_pgxp_user = UserMem;\n"
+     "void *psxk2_pgxp_scratch = ScratchMem;\n"
+     "void *psxk2_pgxp_bits = MemEverWritten;\n"
+     "int psxk2_pgxp_inline;\n"
+     "_Static_assert(sizeof(PGXP_value) == 28 && offsetof(PGXP_value, flags) == 12 &&\n"
+     "               offsetof(PGXP_value, value) == 20, \"PGXP_value cambió: revisar el emisor de PSX-K2\");\n"
+     "_Static_assert(USER_MEM_COUNT == 0x200000 / 4, \"ScratchOffset cambió\");\n\n"
+     "void PGXP_InitMem()"),
+], "psxk2_pgxp_user")
+
+patch("pgxp/pgxp_cpu.c", [
+    ("PGXP_value* CPU_reg = CPU_reg_mem;\n",
+     "PGXP_value* CPU_reg = CPU_reg_mem;\nvoid *psxk2_pgxp_cpureg = CPU_reg_mem;\n"),
+], "psxk2_pgxp_cpureg")
+
+patch("mednafen/psx/cpu.c", [
+    ("static int lightrec_plugin_init(PS_CPU *self)\n{",
+     "extern int psxk2_pgxp_inline;\nstatic int lightrec_plugin_init(PS_CPU *self)\n{"),
+    ("   if (PGXP_GetModes() & (PGXP_MODE_MEMORY | PGXP_MODE_GTE))\n",
+     "   psxk2_pgxp_inline = (PGXP_GetModes() & (PGXP_MODE_MEMORY | PGXP_MODE_GTE)) != 0;\n"
+     "   if (PGXP_GetModes() & (PGXP_MODE_MEMORY | PGXP_MODE_GTE))\n"),
+], "psxk2_pgxp_inline")
+PY3
 
 # Cabeceras: GL/EGL de OunceVK (preferimos portlibs/switch2) y libounce.
 # Vulkan NO: el núcleo usa sus propias cabeceras Khronos (parallel-psx/khronos).
