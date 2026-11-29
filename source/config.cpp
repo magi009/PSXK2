@@ -219,7 +219,8 @@ Config::Config() {
 
     // ---------------------------------------------------------------- SISTEMA
     {"cpu_boost", "Modo de rendimiento (boost)", C_SYS, nullptr, OFFON, 0,
-        "Sube el reloj de CPU con appletSetCpuBoostMode mientras juegas.", false},
+        "Sube el reloj de la CPU (la emulación va un 30 % más rápida), pero la consola baja a la vez el de la "
+        "GPU. Solo compensa con resolución interna 1x-2x y sin MSAA; con calidad alta suele ir peor.", false},
     {"state_slot", "Ranura de estado rápido", C_SYS, nullptr,
         {{"0","0"},{"1","1"},{"2","2"},{"3","3"},{"4","4"},{"5","5"},{"6","6"},{"7","7"},{"8","8"},{"9","9"}}, 0, "", false},
     };

@@ -280,10 +280,10 @@ bool CoreHost::loadGame(const std::string& path, std::string& error) {
     {   // Ajustes que más pesan en el rendimiento, para leer los logs
         Config& c = Config::get();
         LOGI("[host] ajustes: renderizador %s, resolución %s, MSAA %s, PGXP %s, framebuffer software %s, "
-             "overclock CPU %s, GTE %s, boost %s, filtro %s, efecto %s, pantalla %s",
+             "overclock CPU %s, GTE %s, boost %s, filtro %s, efecto %s, pantalla %s, hilo GPU %s",
              c.activeRenderer(), c.value("internal_res"), c.value("msaa"), c.value("pgxp_mode"), c.value("software_fb"),
              c.value("cpu_freq"), c.value("gte_oc"), c.value("cpu_boost"), c.value("upscale_shader"),
-             c.value("screen_fx"), c.value("display_120"));
+             c.value("screen_fx"), c.value("display_120"), c.value("gpu_thread"));
     }
     video_.setAspect(s_av.geometry.aspect_ratio > 0 ? s_av.geometry.aspect_ratio : 4.f / 3.f);
     audio_.setInputRate(s_av.timing.sample_rate);

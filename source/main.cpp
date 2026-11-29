@@ -62,6 +62,7 @@ int main(int argc, char** argv) {
     struct { bool active = false, gpu = false; const char* id = ""; const char* label = ""; int oldIdx = 0;
              float fpsBefore = 0; double at = 0; } trial;
     int cpuStep = 0;
+    bool gpuTried = false;
     bool boostApplied = false;
     bool cpuBound = false, cpuWarned = false;
     double lastLoadT = 0;
@@ -110,7 +111,7 @@ int main(int argc, char** argv) {
             // Relativo a la velocidad del juego: un juego PAL va bien a 50 fps (antes se tomaba como lento)
             slowSeconds = (t > 15 && core.fps() < core.nominalFps() * 0.95) ? slowSeconds + 1 : 0;
             const char* guard = cfg.value("perf_guard");
-            if (t < lastLoadT) { cpuBound = cpuWarned = false; trial.active = false; lastGuardAction = 0; cpuStep = 0; }
+            if (t < lastLoadT) { cpuBound = cpuWarned = gpuTried = false; trial.active = false; lastGuardAction = 0; cpuStep = 0; }
             lastLoadT = t;
             // Cada cambio de la protección es una prueba: a los 8 s, si no ganó al menos 2 fps, se deshace
             // (nunca se pierde calidad a cambio de nada).
@@ -124,6 +125,8 @@ int main(int argc, char** argv) {
                     LOGI("[perf] %s no sirvió (%+.1f fps, emulación %.1f ms): se deshace", trial.id, gain,
                          perf::get().avg[perf::Emu]);
                 } else {
+                    // Tras aliviar la CPU el cuello puede pasar a la GPU: se vuelve a mirar con los datos nuevos
+                    if (!trial.gpu) cpuBound = false;
                     LOGI("[perf] %s sirvió: %+.1f fps", trial.id, gain);
                     menu.toast(std::string(trial.label) + ": " + std::to_string((int)(gain + 0.5f)) + " fps más");
                 }
@@ -152,19 +155,22 @@ int main(int argc, char** argv) {
                 bool acted = false;
                 if (!strcmp(guard, "auto") && cpuBound) {
                     // Escalera de CPU: solo cosas que no cambian cómo se ve el juego
-                    while (!acted && cpuStep < 3) {
+                    while (!acted && cpuStep < 2) {
                         int step = cpuStep++;
                         if (step == 0 && cfg.index("software_fb") == 0) {
                             startTrial("software_fb", 1, "framebuffer por software desactivado", false); acted = true;
-                        } else if (step == 1 && !cfg.isOn("cpu_boost")) {
-                            startTrial("cpu_boost", 1, "modo boost de CPU", false); acted = true;
-                        } else if (step == 2 && cfg.index("pgxp_mode") == 2) {
+                        } else if (step == 1 && cfg.index("pgxp_mode") == 2) {
                             startTrial("pgxp_mode", 1, "PGXP solo memoria", false); acted = true;
                         }
                     }
                 } else if (!strcmp(guard, "auto") && ((vk && msaa > 0) || res > 0)) {
                     if (vk && msaa > 0) startTrial("msaa", msaa - 1, "MSAA más bajo", true);
                     else startTrial("internal_res", res - 1, "resolución interna más baja", true);
+                    acted = true;
+                }
+                if (!acted && cpuBound && !strcmp(guard, "auto") && cpuStep >= 2 && !gpuTried && vk && msaa > 1) {
+                    gpuTried = true;   // una sola prueba: si no sirve, se deshace y queda claro que es la CPU
+                    startTrial("msaa", msaa - 1, "MSAA más bajo", true);
                     acted = true;
                 }
                 if (!acted && !cpuWarned && cpuBound) {
