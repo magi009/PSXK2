@@ -1,0 +1,11 @@
+name: probe
+on: workflow_dispatch
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64:latest
+    steps:
+      - run: |
+          ls /opt/devkitpro/portlibs/ ; ls /opt/devkitpro/portlibs/switch/lib 2>/dev/null | head -80
+          dkp-pacman -Ss archive 2>/dev/null | head; dkp-pacman -Ss rar 2>/dev/null | head; dkp-pacman -Ss lzma | head
+          ls /opt/devkitpro/portlibs/switch/include | grep -i "archive\|lzma\|zlib" 
