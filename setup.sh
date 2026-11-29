@@ -155,6 +155,159 @@ patch("libretro.c", [
 ], "psxk2_jit_codebuffer")
 PY
 
+# Dynarec sin espejos de RAM: Horizon no deja mapear la misma memoria dos veces, así que Lightrec
+# ve un mapa "sub-par" y mandaba cada lectura/escritura por una llamada a C (tan lento como el
+# intérprete). Aquí se emite un acceso directo con los espejos resueltos por software: si la
+# dirección cae en RAM (0..8 MB, enmascarada a 2 MB) o en el scratchpad se accede en línea; si no,
+# se sale del bloque y el acceso se hace por la ruta lenta (LIGHTREC_EXIT_SPGP_SLOW).
+python3 - <<'PY2'
+B = "third_party/beetle-psx/deps/lightrec"
+def patch(path, pairs, marker):
+    p = f"{B}/{path}"
+    s = open(p).read()
+    if marker in s:
+        return
+    for old, new in pairs:
+        assert s.count(old) >= 1, f"{path}: no se encontró {old[:70]!r}"
+        s = s.replace(old, new, 1)
+    open(p, "w").write(s)
+
+SOFT = r"""
+/* PSX-K2: acceso directo con espejos por software para hosts sin espejos de RAM. */
+static bool psxk2_rec_soft_direct(struct lightrec_cstate *cstate,
+				  const struct block *block, u16 offset,
+				  jit_code_t code, bool is_load,
+				  bool is_unsigned, bool invalidate)
+{
+	struct lightrec_state *state = cstate->state;
+	struct regcache *reg_cache = cstate->reg_cache;
+	const struct opcode *op = &block->opcode_list[offset];
+	union code c = op->c;
+	jit_state_t *_jit = block->_jit;
+	struct native_register *regs_backup;
+	jit_node_t *to_ram, *to_scr, *to_go;
+	bool load_delay = is_load && op_flag_load_delay(op->flags) && !cstate->no_load_delay;
+	u8 rs, rt, tmp, tmp2, tmp3, out_reg = 0, flags = REG_EXT;
+
+	switch (c.i.op) {
+	case OP_LB: case OP_LBU: case OP_LH: case OP_LHU: case OP_LW: case OP_LWC2:
+	case OP_SB: case OP_SH: case OP_SW: case OP_SWC2:
+		break;
+	default:
+		return false;
+	}
+	/* Salir del bloque desde un hueco de retardo perdería el salto */
+	if (offset > 0 && has_delay_slot(block->opcode_list[offset - 1].c))
+		return false;
+	if (is_load) {
+		if (load_delay || c.i.op == OP_LWC2)
+			out_reg = REG_TEMP;
+		else if (c.i.rt)
+			out_reg = c.i.rt;
+		else
+			return false;
+	}
+
+	_jit_note(block->_jit, __FILE__, __LINE__);
+
+	if (!is_load)
+		rec_store_invalidate_blocks(cstate, block, offset);
+
+	rs   = lightrec_alloc_reg_in(reg_cache, _jit, c.i.rs, 0);
+	tmp  = lightrec_alloc_reg_temp(reg_cache, _jit);
+	tmp2 = lightrec_alloc_reg_temp(reg_cache, _jit);
+	tmp3 = lightrec_alloc_reg_temp(reg_cache, _jit);
+	if (c.i.imm)
+		jit_addi(tmp, rs, (s16)c.i.imm);
+	else
+		jit_movr(tmp, rs);
+	lightrec_free_reg(reg_cache, rs);
+	jit_andi(tmp, tmp, 0x1fffffff);
+
+	to_ram = jit_blti_u(tmp, RAM_SIZE << 2);	/* RAM y sus 3 espejos */
+	jit_subi(tmp2, tmp, 0x1f800000);
+	to_scr = jit_blti_u(tmp2, 0x400);		/* scratchpad */
+
+	/* Ruta fría: E/S, BIOS u otra cosa -> salir y hacerlo por la ruta lenta */
+	regs_backup = lightrec_regcache_enter_branch(reg_cache);
+	jit_movi(tmp3, c.opcode);
+	jit_stxi_i(lightrec_offset(spgp_slow_op), LIGHTREC_REG_STATE, tmp3);
+	jit_movi(tmp3, get_ds_pc(block, offset, 0));
+	jit_stxi_i(lightrec_offset(spgp_slow_pc), LIGHTREC_REG_STATE, tmp3);
+	rec_exit_early(cstate, block, offset, LIGHTREC_EXIT_SPGP_SLOW,
+		       get_ds_pc(block, offset, 0));
+	lightrec_regcache_leave_branch(reg_cache, regs_backup);
+
+	/* Scratchpad: host = dirección + offset_scratch */
+	jit_patch(to_scr);
+	jit_movi(tmp2, state->offset_scratch);
+	jit_addr(tmp, tmp, tmp2);
+	to_go = jit_b();
+
+	/* RAM: espejos por software (& 2 MB) y se invalida el bloque que hubiera ahí */
+	jit_patch(to_ram);
+	jit_andi(tmp, tmp, RAM_SIZE - 1);
+	if (!is_load && invalidate) {
+		jit_andi(tmp2, tmp, (RAM_SIZE - 1) & ~3);
+		if (!lut_is_32bit(state))
+			jit_lshi(tmp2, tmp2, 1);
+		jit_add_state(tmp2, tmp2);
+		jit_movi(tmp3, 0);
+		if (lut_is_32bit(state))
+			jit_stxi_i(lightrec_offset(code_lut), tmp2, tmp3);
+		else
+			jit_stxi(lightrec_offset(code_lut), tmp2, tmp3);
+	}
+	jit_movi(tmp2, state->offset_ram);
+	jit_addr(tmp, tmp, tmp2);
+
+	jit_patch(to_go);
+	lightrec_free_reg(reg_cache, tmp2);
+	lightrec_free_reg(reg_cache, tmp3);
+
+	if (is_load) {
+		if (is_unsigned)
+			flags |= REG_ZEXT;
+		rt = lightrec_alloc_reg_out(reg_cache, _jit, out_reg, flags);
+		jit_new_node_www(code, rt, tmp, 0);
+	} else {
+		rt = lightrec_alloc_reg_in(reg_cache, _jit,
+					   c.i.op == OP_SWC2 ? REG_TEMP : c.i.rt, 0);
+		jit_new_node_www(code, 0, tmp, rt);
+	}
+	lightrec_free_reg(reg_cache, rt);
+	lightrec_free_reg(reg_cache, tmp);
+	return true;
+}
+
+static void rec_store(struct lightrec_cstate *state,
+		      const struct block *block, u16 offset,
+		      jit_code_t code, jit_code_t swap_code)
+{"""
+
+patch("emitter.c", [
+    ("static void rec_store(struct lightrec_cstate *state,\n\t\t      const struct block *block, u16 offset,\n\t\t      jit_code_t code, jit_code_t swap_code)\n{", SOFT),
+    # store al scratchpad
+    ("\t\tif (!state->state->mirrors_mapped) {\n\t\t\trec_io(state, block, offset, true, false);\n\t\t\treturn;\n\t\t}\n\t\trec_store_scratch(",
+     "\t\tif (!state->state->mirrors_mapped) {\n\t\t\tif (psxk2_rec_soft_direct(state, block, offset, code, false, false, !no_invalidate))\n\t\t\t\tbreak;\n\t\t\trec_io(state, block, offset, true, false);\n\t\t\treturn;\n\t\t}\n\t\trec_store_scratch("),
+    # store directo
+    ("\t\trec_io(state, block, offset, true, false);\n\t\treturn;\n\tcase LIGHTREC_IO_DIRECT_HW:\n\t\trec_store_io(",
+     "\t\tif (!state->state->mirrors_mapped &&\n\t\t    psxk2_rec_soft_direct(state, block, offset, code, false, false, !no_invalidate))\n\t\t\tbreak;\n\t\trec_io(state, block, offset, true, false);\n\t\treturn;\n\tcase LIGHTREC_IO_DIRECT_HW:\n\t\trec_store_io("),
+    # load del scratchpad
+    ("\t\tif (!state->state->mirrors_mapped) {\n\t\t\trec_io(state, block, offset, false, true);\n\t\t\treturn;\n\t\t}\n\t\tif (LIGHTREC_FLAGS_GET_IO_MODE(flags) == LIGHTREC_IO_BIOS)",
+     "\t\tif (!state->state->mirrors_mapped) {\n\t\t\tif (LIGHTREC_FLAGS_GET_IO_MODE(flags) == LIGHTREC_IO_SCRATCH &&\n\t\t\t    psxk2_rec_soft_direct(state, block, offset, code, true, is_unsigned, false))\n\t\t\t\tbreak;\n\t\t\trec_io(state, block, offset, false, true);\n\t\t\treturn;\n\t\t}\n\t\tif (LIGHTREC_FLAGS_GET_IO_MODE(flags) == LIGHTREC_IO_BIOS)"),
+    # load directo
+    ("\t\t\trec_load_direct_guarded_io(state, block, offset, code, swap_code, is_unsigned);\n\t\t\tbreak;\n\t\t}\n\t\trec_io(state, block, offset, false, true);",
+     "\t\t\trec_load_direct_guarded_io(state, block, offset, code, swap_code, is_unsigned);\n\t\t\tbreak;\n\t\t}\n\t\tif (psxk2_rec_soft_direct(state, block, offset, code, true, is_unsigned, false))\n\t\t\tbreak;\n\t\trec_io(state, block, offset, false, true);"),
+], "psxk2_rec_soft_direct")
+
+# Etiquetar como acceso directo también sin espejos (el emisor de arriba lo hace seguro)
+patch("lightrec.c", [
+    ("\t\t\telse if (state->mirrors_mapped)\n\t\t\t\t*flags |= LIGHTREC_IO_MODE(LIGHTREC_IO_DIRECT);",
+     "\t\t\telse if (1 /* PSX-K2: psxk2_rec_soft_direct protege el caso sin espejos */ || state->mirrors_mapped)\n\t\t\t\t*flags |= LIGHTREC_IO_MODE(LIGHTREC_IO_DIRECT);"),
+], "PSX-K2: psxk2_rec_soft_direct")
+PY2
+
 # Cabeceras: GL/EGL de OunceVK (preferimos portlibs/switch2) y libounce.
 # Vulkan NO: el núcleo usa sus propias cabeceras Khronos (parallel-psx/khronos).
 EXTRA_INC="-I$PWD/compat -include $PWD/compat/vk_compat.h"

@@ -326,6 +326,9 @@ const char* Config::coreValue(const char* coreKey) const {
     if (!strcmp(coreKey, "beetle_psx_hw_renderer")) return activeRenderer();
     // Sin búfer JIT de kaiHEN el dynarec no puede funcionar (Lightning intentaría usar mmap)
     if (!strcmp(coreKey, "beetle_psx_hw_cpu_dynarec") && !psxk2JitAvailable()) return "disabled";
+    // Con el emisor de PSX-K2 los accesos de $sp/$gp van por una ruta rápida con comprobación en tiempo
+    // de ejecución (si no es RAM sale por la ruta lenta), así que es seguro dejarlo siempre activado
+    if (!strcmp(coreKey, "beetle_psx_hw_dynarec_spgp_opt")) return "enabled";
     // Con el renderizador por software la resolución interna (oculta en ese modo) va siempre a 1x:
     // a 4x la CPU no llega y los frames serían enormes
     if (!strcmp(coreKey, "beetle_psx_hw_internal_resolution") && !strcmp(activeRenderer(), "software")) return "1x(native)";
