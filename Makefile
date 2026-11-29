@@ -19,11 +19,11 @@ TARGET      := psx-k2
 BUILD       := build
 SOURCES     := source third_party/imgui
 DATA        :=
-INCLUDES    := source third_party/imgui third_party/imgui_backend third_party/stb third_party/gen \
+INCLUDES    := source third_party/imgui third_party/imgui_backend third_party/stb third_party/gen third_party/kaihen/include \
                third_party/beetle-psx/libretro-common/include
 APP_TITLE   := PSX-K2
 APP_AUTHOR  := PSX-K2 Team
-APP_VERSION	:=	0.9.6
+APP_VERSION	:=	0.10.0
 ICON        := icon.jpg
 
 # CPU de Switch 2 (Cortex-A78C): antes se compilaba para el Cortex-A57 de Switch 1
@@ -38,7 +38,7 @@ LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir 
 # libbeetlepsx.a la genera setup.sh (núcleo libretro estático: Vulkan + OpenGL, PGXP, CHD)
 # -lnx enlaza libounce; -lEGL (libouncevk-gl) trae EGL/OpenGL y también Vulkan completo:
 # no se enlaza además -lvulkan (libouncevk) porque duplicaría el driver
-LIBS    := -lbeetlepsx -lglad -lEGL -lz -lnx -lm -lstdc++
+LIBS    := -lbeetlepsx $(TOPDIR)/third_party/lib/kaihen-jit.o -lglad -lEGL -lz -lnx -lm -lstdc++
 LIBDIRS := $(PORTLIBS) $(DEVKITPRO)/libounce $(TOPDIR)/third_party/lib
 
 #---------------------------------------------------------------------------------

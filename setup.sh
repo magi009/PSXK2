@@ -101,6 +101,57 @@ if "defined(VITA) || defined(__SWITCH__)" not in s:
     open(p, "w").write(s)
 PY
 
+# Dynarec (Lightrec + GNU Lightning) con el JIT de kaiHEN: la zona que se ejecuta (RX) y la que se
+# escribe (staging) están en direcciones distintas. Lightning calcula todo en RX y escribe en staging;
+# Lightrec reparte staging y publica cada bloque (ver source/jit_bridge.cpp).
+python3 - <<'PY'
+import re
+B = "third_party/beetle-psx"
+def patch(path, pairs, marker):
+    p = f"{B}/{path}"
+    s = open(p).read()
+    if marker in s:
+        return
+    for old, new in pairs:
+        assert old in s, f"{path}: no se encontró {old[:60]!r}"
+        s = s.replace(old, new, 1)
+    open(p, "w").write(s)
+
+# Lightning (aarch64): única escritura de instrucciones (ii) y único parche de instrucciones (patch_at)
+patch("deps/lightning/lib/jit_aarch64-cpu.c", [
+    ("#  define ii(i)\t\t\t\t*_jit->pc.ui++ = i",
+     "extern long psxk2_jit_delta;   /* PSX-K2: RX - staging */\n"
+     "#  define ii(i)\t\t\t\t(*(jit_uint32_t *)((jit_word_t)_jit->pc.ui - psxk2_jit_delta) = (i), _jit->pc.ui++)"),
+    ("    } u;\n    u.w = instr;\n    i.w = u.i[0];",
+     "    } u;\n    u.w = instr - psxk2_jit_delta;   /* PSX-K2: la instrucción está en staging */\n    i.w = u.i[0];"),
+], "psxk2_jit_delta")
+
+# Lightrec: el TLSF trabaja en staging; Lightning recibe la dirección RX; se libera traduciendo; se publica
+patch("deps/lightrec/lightrec.c", [
+    ("static void * lightrec_alloc_code(struct lightrec_state *state,",
+     "extern long psxk2_jit_delta;\nextern void psxk2_jit_publish(void *addr, u32 len);\n\n"
+     "static void * lightrec_alloc_code(struct lightrec_state *state,"),
+    ("\t\tjit_set_code(code, code_size);", "\t\tjit_set_code((char *)code + psxk2_jit_delta, code_size);"),
+    ("\t\tlightrec_realloc_code(state, arena, code, (size_t) new_code_size);",
+     "\t\tlightrec_realloc_code(state, arena, (char *)code - psxk2_jit_delta, (size_t) new_code_size);"),
+    ("\tif (state->ops.code_inv)\n\t\tstate->ops.code_inv(code, new_code_size);",
+     "\tif (state->ops.code_inv)\n\t\tstate->ops.code_inv(code, new_code_size);\n"
+     "\tif (has_code_buffer)\n\t\tpsxk2_jit_publish(code, (u32) new_code_size);"),
+    ("\t\tlightrec_free_code(state, fn);", "\t\tlightrec_free_code(state, (char *)fn - psxk2_jit_delta);"),
+    # La tabla de saltos guarda direcciones RX: no puede ser de 32 bits aunque staging esté por debajo de 4 GB
+    ("\t\t\twith_32bit_lut = addr == (u32) addr;", "\t\t\twith_32bit_lut = false; (void) addr;"),
+], "psxk2_jit_delta")
+
+# Beetle: sin mmap no hay búfer de código; se usa el de kaiHEN
+patch("libretro.c", [
+    ("uint8_t     *lightrec_codebuffer = NULL;",
+     "uint8_t     *lightrec_codebuffer = NULL;\nextern uint8_t *psxk2_jit_codebuffer(void);"),
+    ("   if(psx_mmap > 0)\n   {\n      MainRAM = MultiAccessSizeMem_Attach(psx_mem, RAM_SIZE);",
+     "   if (!lightrec_codebuffer)\n      lightrec_codebuffer = psxk2_jit_codebuffer();   /* PSX-K2: JIT de kaiHEN */\n\n"
+     "   if(psx_mmap > 0)\n   {\n      MainRAM = MultiAccessSizeMem_Attach(psx_mem, RAM_SIZE);"),
+], "psxk2_jit_codebuffer")
+PY
+
 # Cabeceras: GL/EGL de OunceVK (preferimos portlibs/switch2) y libounce.
 # Vulkan NO: el núcleo usa sus propias cabeceras Khronos (parallel-psx/khronos).
 EXTRA_INC="-I$PWD/compat -include $PWD/compat/vk_compat.h"
@@ -115,8 +166,23 @@ export CXXFLAGS="${CXXFLAGS:-} $EXTRA_INC"
 echo "EXTRA_INC=$EXTRA_INC"
 make -C third_party/beetle-psx clean >/dev/null 2>&1 || true
 make -C third_party/beetle-psx -j"$(nproc)" \
-     platform=switch2 HAVE_HW=1 HAVE_OPENGL=0 HAVE_VULKAN=1 HAVE_CHD=1 HAVE_LIGHTREC=0
+     platform=switch2 HAVE_HW=1 HAVE_OPENGL=0 HAVE_VULKAN=1 HAVE_CHD=1 HAVE_LIGHTREC=1 THREADED_RECOMPILER=0
 cp third_party/beetle-psx/mednafen_psx_hw_libretro_switch2.a third_party/lib/libbeetlepsx.a
+
+# libkaihen (JIT de kaiHEN): objeto kaihen-jit.o y cabecera kaihen.h
+mkdir -p third_party/kaihen/include
+KJ=$(find "$DEVKITPRO" -name kaihen-jit.o 2>/dev/null | head -1 || true)
+KH=$(find "$DEVKITPRO" -name kaihen.h -path "*/include/*" 2>/dev/null | head -1 || true)
+if [ -z "$KJ" ] || [ -z "$KH" ]; then
+  echo "libkaihen no está en el devkit: se compila desde ouncebrew/kaihen"
+  [ -d third_party/kaihen-src ] || git clone --depth 1 https://github.com/ouncebrew/kaihen.git third_party/kaihen-src
+  make -C third_party/kaihen-src/libkaihen build/kaihen-jit.o DEVKITPRO="$DEVKITPRO"
+  KJ=third_party/kaihen-src/libkaihen/build/kaihen-jit.o
+  KH=third_party/kaihen-src/libkaihen/include/kaihen.h
+fi
+echo "libkaihen: $KJ / $KH"
+cp "$KJ" third_party/lib/kaihen-jit.o
+cp -r "$(dirname "$KH")"/. third_party/kaihen/include/
 
 # El núcleo declara punteros globales vkXxx (los rellena con get_instance_proc_addr del frontend)
 # con los mismos nombres que las funciones reales de OunceVK (-lvulkan) que usa el frontend.

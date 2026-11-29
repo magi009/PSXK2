@@ -1,4 +1,5 @@
 #include "config.h"
+extern "C" bool psxk2JitAvailable();
 #include "paths.h"
 #include <cstdio>
 #include <cstring>
@@ -143,6 +144,12 @@ Config::Config() {
         "Reduce costuras entre texturas al usar resolución alta.", false},
 
     // ---------------------------------------------------------------- CPU
+    {"dynarec", "Dynarec (JIT)", C_CPU, "beetle_psx_hw_cpu_dynarec",
+        {{"Desactivado (intérprete)", "disabled"}, {"Activado (experimental)", "execute"}}, 0,
+        "Traduce el código de la PlayStation a código de la Switch 2 en vez de interpretarlo instrucción a "
+        "instrucción: la emulación va varias veces más rápida y deja sitio para resolución alta, MSAA y "
+        "filtros. Usa el JIT de kaiHEN. Es experimental: si un juego se cuelga o hace cosas raras, "
+        "desactívalo solo para ese juego. Si el sistema no da JIT, se queda en el intérprete.", true},
     {"cpu_freq", "Overclock de CPU", C_CPU, "beetle_psx_hw_cpu_freq_scale",
         {{"100% (nativo)", "100%"}, {"125%", "125%"}, {"150%", "150%"}, {"200%", "200%"}, {"300%", "300%"}}, 0,
         "Reduce bajones de FPS del juego original. Puede romper juegos sensibles al tiempo.", true},
@@ -317,6 +324,8 @@ void Config::setIndex(const char* id, int idx) {
 
 const char* Config::coreValue(const char* coreKey) const {
     if (!strcmp(coreKey, "beetle_psx_hw_renderer")) return activeRenderer();
+    // Sin búfer JIT de kaiHEN el dynarec no puede funcionar (Lightning intentaría usar mmap)
+    if (!strcmp(coreKey, "beetle_psx_hw_cpu_dynarec") && !psxk2JitAvailable()) return "disabled";
     // Con el renderizador por software la resolución interna (oculta en ese modo) va siempre a 1x:
     // a 4x la CPU no llega y los frames serían enormes
     if (!strcmp(coreKey, "beetle_psx_hw_internal_resolution") && !strcmp(activeRenderer(), "software")) return "1x(native)";

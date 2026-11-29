@@ -9,6 +9,7 @@
 #include "menu.h"
 #include "paths.h"
 #include "perf.h"
+extern "C" bool psxk2JitInit();
 #include "video.h"
 #include <switch.h>
 #include <cstring>
@@ -42,6 +43,7 @@ int main(int argc, char** argv) {
     Video video;
     if (!video.init()) { logx::shutdown(); return 1; }
     cfg.setActiveRenderer(video.isVulkan() ? "hardware_vk" : "software");
+    psxk2JitInit();   // búfer JIT de kaiHEN para el dynarec (si falla, el núcleo usa el intérprete)
     LOGI("[video] renderizador activo: %s", cfg.activeRenderer());
     Audio audio; audio.init();
     Input input; input.init();
@@ -176,7 +178,7 @@ int main(int argc, char** argv) {
                 if (!acted && !cpuWarned && cpuBound) {
                     LOGI("[perf] %.1f fps limitado por CPU (emulación %.1f ms de %.1f), sin más ajustes que probar",
                          core.fps(), emu, budget);
-                    menu.toast("Este juego pide más CPU de la que hay en esta zona (" + std::to_string((int)emu) + " ms)");
+                    menu.toast("Este juego pide más CPU de la que hay en esta zona (" + std::to_string((int)emu) + " ms): prueba CPU y rendimiento > Dynarec (JIT)");
                     cpuWarned = true;
                 }
             }
