@@ -63,7 +63,15 @@ int main(int argc, char** argv) {
 
     // Protección de rendimiento: cada bajada se comprueba y se deshace si no sirve
     struct { bool active = false, gpu = false; const char* id = ""; const char* label = ""; int oldIdx = 0;
-             float fpsBefore = 0; double at = 0; } trial;
+             float fpsBefore = 0; double at = 0; bool gpuCertain = false; } trial;
+    // fps de los últimos segundos (para comparar medias y no un segundo suelto)
+    float fpsHist[16] = {}; unsigned fpsHistN = 0;
+    auto fpsAvg = [&](unsigned secs) {
+        unsigned n = secs < fpsHistN ? secs : fpsHistN; float a = 0;
+        for (unsigned i = 0; i < n; i++) a += fpsHist[(fpsHistN - 1 - i) % 16];
+        return n ? a / n : 0.f;
+    };
+    double lastFailT = -1000;   // tras una prueba fallida, un minuto sin probar más
     int cpuStep = 0;
     bool gpuTried = false;
     bool boostApplied = false;
@@ -112,6 +120,7 @@ int main(int argc, char** argv) {
         if (core.loaded() && !menu.open && !input.fastForward() && !menu.turbo && core.fpsSerial() != lastFpsSerial) {
             lastFpsSerial = core.fpsSerial();
             double t = core.secondsSinceLoad();
+            fpsHist[fpsHistN++ % 16] = core.fps();
             // Vídeo (MDEC activo): mientras dura y unos segundos después, la protección no juzga nada.
             // Los vídeos cargan la GPU de otra forma que el juego y una prueba medida ahí no dice nada.
             {
@@ -124,7 +133,7 @@ int main(int argc, char** argv) {
             // Relativo a la velocidad del juego: un juego PAL va bien a 50 fps (antes se tomaba como lento)
             slowSeconds = (t > 15 && !inVideo && core.fps() < core.nominalFps() * 0.95) ? slowSeconds + 1 : 0;
             const char* guard = cfg.value("perf_guard");
-            if (t < lastLoadT) { cpuBound = cpuWarned = gpuTried = false; trial.active = false; lastGuardAction = 0; cpuStep = 0; lastVideoT = -1; }
+            if (t < lastLoadT) { cpuBound = cpuWarned = gpuTried = false; trial.active = false; lastGuardAction = 0; cpuStep = 0; lastVideoT = -1; lastFailT = -1000; fpsHistN = 0; }
             lastLoadT = t;
             // Cada cambio de la protección es una prueba: a los 8 s, si no ganó al menos 2 fps, se deshace
             // (nunca se pierde calidad a cambio de nada).
@@ -137,12 +146,17 @@ int main(int argc, char** argv) {
                 trial.active = false;
                 lastGuardAction = t; slowSeconds = 0;
             }
-            if (trial.active && t - trial.at >= 8) {
-                float gain = core.fps() - trial.fpsBefore;
+            // Se mide la media de los segundos 4 a 9 (los primeros llevan el tirón del cambio)
+            if (trial.active && t - trial.at >= 9) {
+                float gain = fpsAvg(5) - trial.fpsBefore;
+                // Con la emulación muy holgada el límite es seguro la GPU: bajar MSAA o resolución no puede
+                // ir peor, así que una cifra negativa es solo que la escena cambió
+                float need = trial.gpuCertain ? 0.f : 2.f;
                 Scope prev = cfg.editScope;
                 cfg.editScope = Scope::Game;
-                if (gain < 2.f) {
+                if (gain < need) {
                     cfg.setIndex(trial.id, trial.oldIdx);
+                    lastFailT = t;
                     // Solo se culpa a la CPU si la emulación de verdad va justa
                     if (trial.gpu && perf::get().avg[perf::Emu] >= 800.f / (float)core.nominalFps()) cpuBound = true;
                     LOGI("[perf] %s no sirvió (%+.1f fps, emulación %.1f ms): se deshace", trial.id, gain,
@@ -157,7 +171,8 @@ int main(int argc, char** argv) {
                 trial.active = false;
                 lastGuardAction = t; slowSeconds = 0;
             }
-            if (slowSeconds >= 3 && !inVideo && strcmp(guard, "off") && t - lastGuardAction > 10 && !trial.active) {
+            if (slowSeconds >= 3 && !inVideo && strcmp(guard, "off") && t - lastGuardAction > 10 && t - lastFailT > 60 &&
+                !trial.active) {
                 lastGuardAction = t; slowSeconds = 0;
                 int res = cfg.index("internal_res"), msaa = cfg.index("msaa");
                 bool vk = !strcmp(cfg.activeRenderer(), "hardware_vk");
@@ -166,7 +181,8 @@ int main(int argc, char** argv) {
                 // Si la emulación sola ya pasa del tiempo de un frame, es la CPU: no se toca la imagen
                 if (emu >= budget * 0.95f) cpuBound = true;
                 auto startTrial = [&](const char* id, int newIdx, const char* label, bool gpu) {
-                    trial.active = true; trial.at = t; trial.fpsBefore = core.fps();
+                    trial.active = true; trial.at = t; trial.fpsBefore = fpsAvg(3);
+                    trial.gpuCertain = gpu && emu < budget * 0.6f;
                     trial.id = id; trial.oldIdx = cfg.index(id); trial.label = label; trial.gpu = gpu;
                     Scope prev = cfg.editScope;
                     cfg.editScope = Scope::Game;
