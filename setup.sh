@@ -697,4 +697,26 @@ for i in 0 1 2 3 4; do
     glslangValidator -V --vn spv_scalefx${i}_frag -o third_party/gen/spv_scalefx${i}_frag.h shaders/scalefx${i}.frag
 done
 
+# 5) libarchive (zip, rar, rar5, 7z) de los portlibs de Switch: misma ABI aarch64/newlib que Switch 2.
+#    Se copian sus .a y cabeceras a third_party para no mezclar los include de los dos portlibs.
+SWPL="$DEVKITPRO/portlibs/switch"
+rm -rf third_party/archive && mkdir -p third_party/archive/include third_party/archive/lib
+if [ ! -f "$SWPL/lib/libarchive.a" ]; then
+  $SUDO dkp-pacman -S --noconfirm --needed switch-libarchive || true
+fi
+if [ -f "$SWPL/lib/libarchive.a" ]; then
+  cp "$SWPL/include/archive.h" "$SWPL/include/archive_entry.h" third_party/archive/include/
+  LIBSPRIV=$(sed -n 's/^Libs.private: *//p; s/^Libs: *//p' "$SWPL/lib/pkgconfig/libarchive.pc" | tr ' ' '\n' | sed -n 's/^-l//p' | sort -u)
+  FLAGS="-larchive"
+  cp "$SWPL/lib/libarchive.a" third_party/archive/lib/
+  for l in $LIBSPRIV; do
+    case "$l" in archive|z|nx|m|pthread|c) continue;; esac
+    if [ -f "$SWPL/lib/lib$l.a" ]; then cp "$SWPL/lib/lib$l.a" third_party/archive/lib/; FLAGS="$FLAGS -l$l"; fi
+  done
+  echo "$FLAGS" > third_party/archive/libs.txt
+  echo "libarchive: $FLAGS"
+else
+  echo "AVISO: sin libarchive; los juegos en .zip/.rar/.7z no estarán disponibles"
+fi
+
 echo "Listo. Ahora ejecuta: make dist"

@@ -1,4 +1,8 @@
 #include "paths.h"
+#include "romarchive.h"
+#include <functional>
+#include <map>
+#include <set>
 #include <algorithm>
 #include <cstdio>
 #include <dirent.h>
@@ -41,40 +45,135 @@ std::string ext(const std::string& path) {
     return e;
 }
 
+// ------------------------------------------------------------------ biblioteca
+// Archivos que se pueden lanzar. Las pistas que dependen de otro archivo se ocultan:
+//   .cue -> sus FILE (.bin/.wav/...), .ccd -> su .img/.sub, .m3u -> sus discos
 static const char* kExts[] = {".cue", ".chd", ".pbp", ".m3u", ".iso", ".ccd", ".exe", ".bin"};
 
-static void scanDir(const std::string& dir, int depth, std::vector<std::string>& out) {
-    DIR* d = opendir(dir.c_str());
-    if (!d) return;
-    std::vector<std::string> files;
-    while (dirent* e = readdir(d)) {
-        std::string name = e->d_name;
-        if (name == "." || name == "..") continue;
-        std::string full = dir + "/" + name;
-        if (e->d_type == DT_DIR) { if (depth < 2) scanDir(full, depth + 1, out); continue; }
-        files.push_back(full);
+static std::string lowerStr(std::string s) { for (auto& c : s) c = (char)tolower((unsigned char)c); return s; }
+static std::string dirOf(const std::string& rel) { size_t p = rel.find_last_of('/'); return p == std::string::npos ? "" : rel.substr(0, p + 1); }
+
+// "a/b/../c.bin" -> "a/c.bin", en minúsculas (FAT no distingue mayúsculas)
+static std::string normRel(const std::string& rel) {
+    std::vector<std::string> parts;
+    std::string cur;
+    std::string r = rel;
+    std::replace(r.begin(), r.end(), '\\', '/');
+    for (size_t i = 0; i <= r.size(); i++) {
+        if (i == r.size() || r[i] == '/') {
+            if (cur == "..") { if (!parts.empty()) parts.pop_back(); }
+            else if (!cur.empty() && cur != ".") parts.push_back(cur);
+            cur.clear();
+        } else cur += r[i];
     }
-    closedir(d);
+    std::string o;
+    for (size_t i = 0; i < parts.size(); i++) { if (i) o += '/'; o += parts[i]; }
+    return lowerStr(o);
+}
+
+static std::string trim(const std::string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n\xEF\xBB\xBF"), b = s.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? "" : s.substr(a, b - a + 1);
+}
+
+std::vector<std::string> pickLaunchFiles(const std::vector<std::string>& files,
+                                         const std::function<std::string(const std::string&)>& readText) {
+    std::set<std::string> hidden, present;
+    for (auto& f : files) present.insert(normRel(f));
+    for (auto& f : files) {
+        std::string e = ext(f), dir = dirOf(f);
+        if (e == ".cue") {
+            std::string txt = readText(f);
+            size_t pos = 0;
+            while (pos < txt.size()) {
+                size_t nl = txt.find('\n', pos);
+                std::string line = trim(txt.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos));
+                pos = nl == std::string::npos ? txt.size() : nl + 1;
+                if (lowerStr(line.substr(0, 5)) != "file ") continue;
+                std::string rest = trim(line.substr(5)), name;
+                if (!rest.empty() && rest[0] == '"') {
+                    size_t q = rest.find('"', 1);
+                    name = rest.substr(1, q == std::string::npos ? std::string::npos : q - 1);
+                } else {
+                    size_t sp = rest.find_last_of(' ');   // FILE nombre.bin BINARY
+                    name = sp == std::string::npos ? rest : rest.substr(0, sp);
+                }
+                if (!name.empty()) { hidden.insert(normRel(dir + name)); hidden.insert(normRel(name)); }
+            }
+        } else if (e == ".m3u") {
+            std::string txt = readText(f);
+            size_t pos = 0;
+            while (pos < txt.size()) {
+                size_t nl = txt.find('\n', pos);
+                std::string line = trim(txt.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos));
+                pos = nl == std::string::npos ? txt.size() : nl + 1;
+                if (!line.empty() && line[0] != '#') hidden.insert(normRel(dir + line));
+            }
+        } else if (e == ".ccd") {
+            std::string base = normRel(f.substr(0, f.size() - 4));
+            hidden.insert(base + ".img"); hidden.insert(base + ".sub"); hidden.insert(base + ".bin");
+        }
+    }
+    std::vector<std::string> out;
     for (auto& f : files) {
         std::string e = ext(f);
         bool ok = false;
         for (auto* k : kExts) if (e == k) ok = true;
         if (!ok) continue;
-        // .bin sólo si no hay un .cue con el mismo nombre (evita duplicados)
+        std::string n = normRel(f);
+        if (hidden.count(n)) continue;
+        // .bin suelto con un .cue/.ccd del mismo nombre al lado: es su pista
         if (e == ".bin") {
-            std::string base = f.substr(0, f.size() - 4);
-            if (exists(base + ".cue") || exists(base + ".CUE")) continue;
+            std::string base = n.substr(0, n.size() - 4);
+            if (present.count(base + ".cue") || present.count(base + ".ccd")) continue;
         }
-        // Si existe un .m3u en la carpeta, ocultamos los discos individuales listados en él
         out.push_back(f);
     }
+    return out;
+}
+
+static void collect(const std::string& dir, const std::string& rel, int depth, std::vector<std::string>& files,
+                    std::vector<std::string>& archives) {
+    DIR* d = opendir(dir.c_str());
+    if (!d) return;
+    while (dirent* e = readdir(d)) {
+        std::string name = e->d_name;
+        if (name.empty() || name[0] == '.') continue;   // ocultas, "." y ".."
+        std::string full = dir + "/" + name, r = rel.empty() ? name : rel + "/" + name;
+        if (e->d_type == DT_DIR) { if (depth < 4) collect(full, r, depth + 1, files, archives); continue; }
+        if (archive::isArchive(name)) archives.push_back(full); else files.push_back(r);
+    }
+    closedir(d);
 }
 
 std::vector<std::string> scanRoms() {
-    std::vector<std::string> out;
-    scanDir(roms, 0, out);
+    std::vector<std::string> out, files, archives;
+    collect(roms, "", 0, files, archives);
+    // Carpetas descomprimidas
+    for (auto& f : pickLaunchFiles(files, [](const std::string& rel) {
+             std::vector<unsigned char> b;
+             struct stat st;
+             std::string p = roms + "/" + rel;
+             if (stat(p.c_str(), &st) != 0 || st.st_size > 256 * 1024 || !readFile(p, b)) return std::string();
+             return std::string(b.begin(), b.end());
+         }))
+        out.push_back(roms + "/" + f);
+    // Archivos comprimidos: solo el archivo principal de cada uno
+    if (archive::supported()) {
+        for (auto& a : archives) {
+            std::vector<std::string> names;
+            std::map<std::string, std::string> texts;
+            if (!archive::list(a, names, texts)) continue;
+            for (auto& f : pickLaunchFiles(names, [&](const std::string& rel) {
+                     auto it = texts.find(rel);
+                     return it == texts.end() ? std::string() : it->second;
+                 }))
+                out.push_back(a + "|" + f);
+        }
+        archive::saveIndex();
+    }
     std::sort(out.begin(), out.end(), [](const std::string& a, const std::string& b) {
-        return stem(a) < stem(b);
+        return lowerStr(stem(a)) < lowerStr(stem(b));
     });
     return out;
 }

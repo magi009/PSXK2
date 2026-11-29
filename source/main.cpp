@@ -9,6 +9,7 @@
 #include "menu.h"
 #include "paths.h"
 #include "perf.h"
+#include "romarchive.h"
 extern "C" bool psxk2JitInit();
 extern "C" unsigned long psxk2_mdec_words;   // parche en mdec.c: palabras decodificadas por el MDEC
 #include "video.h"
@@ -90,7 +91,18 @@ int main(int argc, char** argv) {
         if (!menu.pendingRom.empty()) {
             std::string rom = menu.pendingRom, err;
             menu.pendingRom.clear();
+            if (archive::isVirtual(rom)) {
+                // Juego comprimido: se descomprime en segundo plano y se carga al terminar
+                if (archive::state() != archive::State::Running) archive::startExtract(rom);
+            } else if (core.loadGame(rom, err)) menu.onGameLoaded(rom); else menu.setError(err);
+        }
+        if (archive::state() == archive::State::Done) {
+            std::string rom = archive::result(), err;
+            archive::reset();
             if (core.loadGame(rom, err)) menu.onGameLoaded(rom); else menu.setError(err);
+        } else if (archive::state() == archive::State::Failed) {
+            menu.setError(archive::error());
+            archive::reset();
         }
 
         // Cambio portátil <-> dock o de opciones del frontend
@@ -285,6 +297,7 @@ int main(int argc, char** argv) {
         Result rc = envSetNextLoad(self.c_str(), args.c_str());
         LOGI("[main] reinicio: %s (rc=0x%x)", self.c_str(), rc);
     }
+    archive::shutdown();
     covers::shutdown();
     core.deinit();
     menu.shutdown();

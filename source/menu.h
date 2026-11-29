@@ -43,6 +43,7 @@ private:
     void drawSettings();
     void drawInfo();
     void drawToast(float bottomY);
+    void drawExtracting();
     void drawConfirm();
     void drawGameOptions();
     void drawBackground();              // fondo detrás de la interfaz (sin juego cargado)

@@ -1,3 +1,4 @@
+#include "romarchive.h"
 #include "menu.h"
 #include "config.h"
 #include "core_host.h"
@@ -349,6 +350,29 @@ void Menu::drawFooter() {
     ImGui::PopFont();
 }
 
+// Juego comprimido: panel con el progreso mientras se descomprime en la caché
+void Menu::drawExtracting() {
+    if (archive::state() != archive::State::Running) return;
+    ImGuiIO& io = ImGui::GetIO();
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    dl->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 150));
+    float w = std::min(io.DisplaySize.x * 0.6f, 900 * scale_), h = 170 * scale_;
+    ImVec2 p0(io.DisplaySize.x * 0.5f - w * 0.5f, io.DisplaySize.y * 0.5f - h * 0.5f), p1(p0.x + w, p0.y + h);
+    dl->AddRectFilled(p0, p1, col(ImVec4(0.10f, 0.11f, 0.16f, 0.97f)), 24 * scale_);
+    dl->AddRect(p0, p1, col(C_ACCENT, 0.6f), 24 * scale_, 0, 2 * scale_);
+    float pad = 30 * scale_;
+    std::string title = "Descomprimiendo " + archive::currentName();
+    dl->PushClipRect(p0, p1, true);
+    dl->AddText(ImVec2(p0.x + pad, p0.y + pad), col(C_TEXT), title.c_str());
+    dl->PopClipRect();
+    float pr = archive::progress();
+    ImVec2 b0(p0.x + pad, p1.y - pad - 22 * scale_), b1(p1.x - pad, p1.y - pad);
+    dl->AddRectFilled(b0, b1, col(ImVec4(0.2f, 0.22f, 0.3f, 1)), 11 * scale_);
+    if (pr > 0.f) dl->AddRectFilled(b0, ImVec2(b0.x + (b1.x - b0.x) * pr, b1.y), col(C_ACCENT), 11 * scale_);
+    char pct[64]; snprintf(pct, sizeof pct, "%d %%  ·  solo la primera vez", (int)(pr * 100));
+    dl->AddText(fontSmall_, fontSmall_->FontSize, ImVec2(p0.x + pad, b0.y - fontSmall_->FontSize - 10 * scale_), col(C_MUTED), pct);
+}
+
 void Menu::drawToast(float bottomY) {
     u64 now = armGetSystemTick();
     if (toast_.empty() || now >= toastUntil_) return;
@@ -403,7 +427,7 @@ void Menu::drawLibrary() {
     if (roms_.empty()) {
         ImGui::PushTextWrapPos(0);
         ImGui::TextColored(C_TEXT, "Todavía no hay juegos.");
-        ImGui::TextColored(C_MUTED, "1. Conecta la microSD al PC.\n2. Copia tus juegos (.chd, .cue + .bin, .pbp o .m3u) en %s\n"
+        ImGui::TextColored(C_MUTED, "1. Conecta la microSD al PC.\n2. Copia tus juegos (.chd, .cue + .bin, .pbp, .m3u, .iso o en .zip/.rar/.7z) en %s\n"
                                     "3. Vuelve aquí y toca \"Actualizar\".", paths::roms.c_str());
         ImGui::PopTextWrapPos();
     }
@@ -991,6 +1015,7 @@ void Menu::draw() {
     drawFooter();
     ImGui::End();
     drawToast(io.DisplaySize.y - footerH - 40 * scale_);
+    drawExtracting();
     ImGui::PopFont();
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor();

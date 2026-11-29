@@ -20,10 +20,10 @@ BUILD       := build
 SOURCES     := source third_party/imgui
 DATA        :=
 INCLUDES    := source third_party/imgui third_party/imgui_backend third_party/stb third_party/gen third_party/kaihen/include \
-               third_party/beetle-psx/libretro-common/include
+               third_party/beetle-psx/libretro-common/include third_party/archive/include
 APP_TITLE   := PSX-K2
 APP_AUTHOR  := PSX-K2 Team
-APP_VERSION	:=	0.12.2
+APP_VERSION	:=	0.13.0
 ICON        := icon.jpg
 
 # CPU de Switch 2 (Cortex-A78C): antes se compilaba para el Cortex-A57 de Switch 1
@@ -38,7 +38,13 @@ LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir 
 # libbeetlepsx.a la genera setup.sh (núcleo libretro estático: Vulkan + OpenGL, PGXP, CHD)
 # -lnx enlaza libounce; -lEGL (libouncevk-gl) trae EGL/OpenGL y también Vulkan completo:
 # no se enlaza además -lvulkan (libouncevk) porque duplicaría el driver
-LIBS    := -lbeetlepsx $(TOPDIR)/third_party/lib/kaihen-jit.o -lglad -lEGL -lz -lnx -lm -lstdc++
+# libarchive (zip/rar/7z) si setup.sh la encontró
+ARCHIVE_LIBS := $(shell cat $(TOPDIR)/third_party/archive/libs.txt 2>/dev/null)
+ifneq ($(strip $(ARCHIVE_LIBS)),)
+CFLAGS   += -DHAVE_LIBARCHIVE
+CXXFLAGS += -DHAVE_LIBARCHIVE
+endif
+LIBS    := -lbeetlepsx $(TOPDIR)/third_party/lib/kaihen-jit.o $(ARCHIVE_LIBS) -lglad -lEGL -lz -lnx -lm -lstdc++
 LIBDIRS := $(PORTLIBS) $(DEVKITPRO)/libounce $(TOPDIR)/third_party/lib
 
 #---------------------------------------------------------------------------------
@@ -58,7 +64,7 @@ export OFILES_SRC := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o)
 export OFILES     := $(OFILES_SRC)
 export INCLUDE    := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
                      $(foreach dir,$(LIBDIRS),-I$(dir)/include) -I$(CURDIR)/$(BUILD)
-export LIBPATHS   := $(foreach dir,$(LIBDIRS),-L$(dir)/lib) -L$(TOPDIR)/third_party/lib
+export LIBPATHS   := $(foreach dir,$(LIBDIRS),-L$(dir)/lib) -L$(TOPDIR)/third_party/lib -L$(TOPDIR)/third_party/archive/lib
 
 ifneq ($(wildcard $(TOPDIR)/$(ICON)),)
 export APP_ICON := $(TOPDIR)/$(ICON)
