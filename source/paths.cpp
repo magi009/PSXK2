@@ -141,7 +141,7 @@ static void collect(const std::string& dir, const std::string& rel, int depth, s
         if (name.empty() || name[0] == '.') continue;   // ocultas, "." y ".."
         std::string full = dir + "/" + name, r = rel.empty() ? name : rel + "/" + name;
         if (e->d_type == DT_DIR) { if (depth < 4) collect(full, r, depth + 1, files, archives); continue; }
-        if (archive::isArchive(name)) archives.push_back(full); else files.push_back(r);
+        if (romarc::isArchive(name)) archives.push_back(full); else files.push_back(r);
     }
     closedir(d);
 }
@@ -159,18 +159,18 @@ std::vector<std::string> scanRoms() {
          }))
         out.push_back(roms + "/" + f);
     // Archivos comprimidos: solo el archivo principal de cada uno
-    if (archive::supported()) {
+    if (romarc::supported()) {
         for (auto& a : archives) {
             std::vector<std::string> names;
             std::map<std::string, std::string> texts;
-            if (!archive::list(a, names, texts)) continue;
+            if (!romarc::list(a, names, texts)) continue;
             for (auto& f : pickLaunchFiles(names, [&](const std::string& rel) {
                      auto it = texts.find(rel);
                      return it == texts.end() ? std::string() : it->second;
                  }))
                 out.push_back(a + "|" + f);
         }
-        archive::saveIndex();
+        romarc::saveIndex();
     }
     std::sort(out.begin(), out.end(), [](const std::string& a, const std::string& b) {
         return lowerStr(stem(a)) < lowerStr(stem(b));

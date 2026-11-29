@@ -15,7 +15,7 @@
 #include <archive_entry.h>
 #endif
 
-namespace archive {
+namespace romarc {
 
 static std::string lower(std::string s) {
     for (auto& c : s) c = (char)tolower((unsigned char)c);

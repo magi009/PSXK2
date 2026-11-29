@@ -352,7 +352,7 @@ void Menu::drawFooter() {
 
 // Juego comprimido: panel con el progreso mientras se descomprime en la caché
 void Menu::drawExtracting() {
-    if (archive::state() != archive::State::Running) return;
+    if (romarc::state() != romarc::State::Running) return;
     ImGuiIO& io = ImGui::GetIO();
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     dl->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 150));
@@ -361,11 +361,11 @@ void Menu::drawExtracting() {
     dl->AddRectFilled(p0, p1, col(ImVec4(0.10f, 0.11f, 0.16f, 0.97f)), 24 * scale_);
     dl->AddRect(p0, p1, col(C_ACCENT, 0.6f), 24 * scale_, 0, 2 * scale_);
     float pad = 30 * scale_;
-    std::string title = "Descomprimiendo " + archive::currentName();
+    std::string title = "Descomprimiendo " + romarc::currentName();
     dl->PushClipRect(p0, p1, true);
     dl->AddText(ImVec2(p0.x + pad, p0.y + pad), col(C_TEXT), title.c_str());
     dl->PopClipRect();
-    float pr = archive::progress();
+    float pr = romarc::progress();
     ImVec2 b0(p0.x + pad, p1.y - pad - 22 * scale_), b1(p1.x - pad, p1.y - pad);
     dl->AddRectFilled(b0, b1, col(ImVec4(0.2f, 0.22f, 0.3f, 1)), 11 * scale_);
     if (pr > 0.f) dl->AddRectFilled(b0, ImVec2(b0.x + (b1.x - b0.x) * pr, b1.y), col(C_ACCENT), 11 * scale_);

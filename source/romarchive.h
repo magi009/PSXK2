@@ -8,7 +8,7 @@
 // solo el archivo principal de lanzamiento; las pistas (.bin de un .cue, .img de un .ccd, discos de un .m3u)
 // quedan ocultas. Al jugar se descomprime el archivo entero en sdmc:/switch/psx-k2/cache/<nombre>/ y se
 // carga el archivo principal desde ahí (si ya estaba descomprimido y no cambió, se reutiliza).
-namespace archive {
+namespace romarc {
 bool supported();                                     // compilado con libarchive
 bool isArchive(const std::string& path);              // .zip .rar .7z
 bool isVirtual(const std::string& path);              // contiene '|'

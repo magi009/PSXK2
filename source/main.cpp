@@ -91,18 +91,18 @@ int main(int argc, char** argv) {
         if (!menu.pendingRom.empty()) {
             std::string rom = menu.pendingRom, err;
             menu.pendingRom.clear();
-            if (archive::isVirtual(rom)) {
+            if (romarc::isVirtual(rom)) {
                 // Juego comprimido: se descomprime en segundo plano y se carga al terminar
-                if (archive::state() != archive::State::Running) archive::startExtract(rom);
+                if (romarc::state() != romarc::State::Running) romarc::startExtract(rom);
             } else if (core.loadGame(rom, err)) menu.onGameLoaded(rom); else menu.setError(err);
         }
-        if (archive::state() == archive::State::Done) {
-            std::string rom = archive::result(), err;
-            archive::reset();
+        if (romarc::state() == romarc::State::Done) {
+            std::string rom = romarc::result(), err;
+            romarc::reset();
             if (core.loadGame(rom, err)) menu.onGameLoaded(rom); else menu.setError(err);
-        } else if (archive::state() == archive::State::Failed) {
-            menu.setError(archive::error());
-            archive::reset();
+        } else if (romarc::state() == romarc::State::Failed) {
+            menu.setError(romarc::error());
+            romarc::reset();
         }
 
         // Cambio portátil <-> dock o de opciones del frontend
@@ -297,7 +297,7 @@ int main(int argc, char** argv) {
         Result rc = envSetNextLoad(self.c_str(), args.c_str());
         LOGI("[main] reinicio: %s (rc=0x%x)", self.c_str(), rc);
     }
-    archive::shutdown();
+    romarc::shutdown();
     covers::shutdown();
     core.deinit();
     menu.shutdown();
